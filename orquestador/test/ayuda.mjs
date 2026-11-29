@@ -56,7 +56,7 @@ export function entorno({ editarRegistro = (y) => y, sandbox, agySettings = {}, 
   fs.writeFileSync(path.join(repo, 'README.md'), '# repo\n');
   g('add', '-A');
   g('commit', '-q', '-m', 'inicio');
-  let yaml = editarRegistro(fs.readFileSync(path.join(DIR, 'models.yaml'), 'utf8'), dir);
+  let yaml = editarRegistro(deepseekPrimero(fs.readFileSync(path.join(DIR, 'models.yaml'), 'utf8')), dir);
   if (sandbox) yaml = yaml.replace('modo: auto', `modo: ${sandbox}`);
   fs.writeFileSync(path.join(datos, 'models.yaml'), yaml);
   const rutaAgySettings = path.join(tmp, 'agy-settings.json');
@@ -72,6 +72,16 @@ export function entorno({ editarRegistro = (y) => y, sandbox, agySettings = {}, 
     registro: path.join(datos, 'models.yaml'),
   };
 }
+
+/**
+ * El models.yaml incluido pone los modelos Gemini (Antigravity) primero, con un reparto por rol y effort low en
+ * implementar. Los tests de integración parten de DeepSeek (Command Code) como primario, con Gemini a continuación
+ * y implementar con effort high; el reparto real lo cubre registro.test.mjs.
+ */
+export const deepseekPrimero = (y) => y
+  .replace(/^( {4}primario: )antigravity\/\S+$/gm, '$1deepseek/deepseek-v4.1-flash-fast')
+  .replace(/permitidos: \[(antigravity\/[^\]]*?), deepseek\/deepseek-v4\.1-flash-fast\]/g, 'permitidos: [deepseek/deepseek-v4.1-flash-fast, $1]')
+  .replace(/(^ {2}implementar:\n[\s\S]*?^ {4}effort: )low$/m, '$1high');
 
 /** Permite a orq usar agy con la cuenta personal (para los tests de Antigravity). */
 export const permitirCuentaPersonal = (y) => y.replace(/permitir_cuenta_personal: (true|false)/, 'permitir_cuenta_personal: true');

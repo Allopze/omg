@@ -357,7 +357,7 @@ test('estado: roles, whitelist, tareas abiertas y aviso de tarea repetida para u
   const estado = orq(ctx, ['estado']).salida;
   assert.match(estado, /Cuándo usar cada rol:\n {2}explorar/);
   assert.match(estado, /Whitelist de modelos delegables:\n {2}deepseek\/deepseek-v4\.1-flash-fast \(activo, Command Code\)/);
-  assert.match(estado, /Modelos por rol .*\n {2}explorar {5}deepseek\/deepseek-v4\.1-flash-fast, antigravity\/gemini-4-neon/);
+  assert.match(estado, /Modelos por rol .*\n {2}explorar {5}deepseek\/deepseek-v4\.1-flash-fast, antigravity\/gemini-4-hydrogen, antigravity\/gemini-4-neon/);
   assert.match(estado, /Antigravity: tu cuenta personal de Google · skills no/);
   assert.match(estado, /Sandbox: .*lectura denegada: .*\/dev/);
   assert.match(estado, /Nunca se delegan: Plan y diseño/);

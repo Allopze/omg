@@ -199,8 +199,8 @@ test('Antigravity opcional sin agy instalado: doctor y verificar --sin-llamadas 
 
   const est = orq(ctx, ['estado'], { env });
   assert.equal(est.codigo, 0, est.error);
-  assert.match(est.salida, /Antigravity \(opcional\): no instalado — 2 modelo\(s\) omitidos/);
-  assert.match(est.salida, /\(Antigravity opcional no instalado: 2 modelo\(s\) omitidos/);
+  assert.match(est.salida, /Antigravity \(opcional\): no instalado — 5 modelo\(s\) omitidos/);
+  assert.match(est.salida, /\(Antigravity opcional no instalado: 5 modelo\(s\) omitidos/);
 
   // Si un rol usa Antigravity como primario, deja de ser opcional
   const requerido = entorno({

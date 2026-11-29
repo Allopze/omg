@@ -9,8 +9,11 @@ import {
   globARegex, registroEfectivo, expandirHome, dirWorktrees,
   variantesPatronRuta, detectarSensible, rutaSkillGlobal, dirConfigClaude,
 } from '../lib/config.mjs';
+import { cargarRegistro } from '../lib/registro.mjs';
 
 const MODELS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'models.yaml');
+// Effort global de implementar según el registro incluido: los ajustes por repo no deben alterarlo.
+const EFFORT_IMPLEMENTAR = cargarRegistro(MODELS).roles.implementar.effort;
 const tempDirs = [];
 
 after(() => {
@@ -49,7 +52,7 @@ test('sin ajustes ni patrones: valores globales y no sensible', () => {
   assert.equal(ajustes, null);
   assert.equal(sensibilidad.sensible, false);
   assert.equal(registro.repo.sensible, false);
-  assert.equal(registro.roles.implementar.effort, 'high');
+  assert.equal(registro.roles.implementar.effort, EFFORT_IMPLEMENTAR);
 });
 
 test('detecta repos sensibles por remoto y por ruta', () => {
@@ -168,7 +171,7 @@ test('roles no-mapa se rechazan sin errores espurios por índice y roles: null s
 
   const eNulo = entorno({ ajustes: 'roles: null\n' });
   const r = registroEfectivo(eNulo.repo, { rutaRegistro: eNulo.registro, remotos: [] });
-  assert.equal(r.registro.roles.implementar.effort, 'high');
+  assert.equal(r.registro.roles.implementar.effort, EFFORT_IMPLEMENTAR);
 });
 
 test('campos null en overrides de rol se ignoran limpiamente conservando los valores globales', () => {
@@ -184,7 +187,7 @@ test('campos null en overrides de rol se ignoran limpiamente conservando los val
     ].join('\n'),
   });
   const { registro } = registroEfectivo(e.repo, { rutaRegistro: e.registro, remotos: [] });
-  assert.equal(registro.roles.implementar.effort, 'high');
+  assert.equal(registro.roles.implementar.effort, EFFORT_IMPLEMENTAR);
   assert.equal(registro.roles.implementar.max_archivos, 15);
   assert.deepEqual(registro.roles.implementar.skills, []);
   assert.equal(registro.roles.tests.effort, 'low');

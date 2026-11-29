@@ -18,8 +18,36 @@ import { crearLectorJson } from '../lib/salida-cmd.mjs';
 import { buscarTarea, tareaDe } from '../lib/tareas.mjs';
 
 const RUTA = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'models.yaml');
-const base = () => ({ ...structuredClone(cargarRegistro(RUTA)), repo: { sensible: false } });
+const real = () => ({ ...structuredClone(cargarRegistro(RUTA)), repo: { sensible: false } });
 const ID = 'deepseek/deepseek-v4.1-flash-fast';
+// El registro incluido pone Gemini (Antigravity) primero, con un reparto por rol. Los tests de la maquinaria
+// parten de DeepSeek (Command Code) como primario y de implementar con effort high; el reparto real se prueba
+// aparte, con real().
+const base = () => {
+  const r = real();
+  for (const rol of Object.values(r.roles)) {
+    rol.permitidos = [ID, ...rol.permitidos.filter((m) => m !== ID)];
+    rol.primario = ID;
+  }
+  r.roles.implementar.effort = 'high';
+  return r;
+};
+const GEMINI = [
+  'antigravity/gemini-4-neon', 'antigravity/gemini-4-hydrogen', 'antigravity/gemini-4-argon',
+  'antigravity/gemini-4-carbon', 'antigravity/gemini-3.8-flash',
+];
+const [NEON, HYDROGEN, ARGON, CARBON, FLASH] = GEMINI;
+// Reparto por rol: modelos con los que empieza `permitidos` (primario, primer reintento con otro modelo) y
+// effort del primer intento y del reintento.
+const REPARTO = {
+  explorar: { orden: [HYDROGEN, NEON], effort: ['off', 'low'] },
+  analizar: { orden: [CARBON, NEON, ARGON], effort: ['low', 'high'] },
+  mecanico: { orden: [FLASH, HYDROGEN], effort: ['off', 'low'] },
+  implementar: { orden: [NEON, CARBON], effort: ['low', 'max'] },
+  frontend: { orden: [NEON, CARBON], effort: ['high', 'max'] },
+  tests: { orden: [HYDROGEN, NEON], effort: ['low', 'high'] },
+  documentar: { orden: [FLASH, HYDROGEN], effort: ['off', 'low'] },
+};
 const tempDirs = [];
 
 after(() => {
@@ -28,6 +56,43 @@ after(() => {
 
 test('el models.yaml incluido es válido', () => {
   assert.doesNotThrow(() => cargarRegistro(RUTA));
+});
+
+test('el models.yaml incluido reparte los cinco Gemini por rol, con DeepSeek al final', () => {
+  const r = real();
+  assert.deepEqual(Object.keys(r.roles).sort(), Object.keys(REPARTO).sort());
+  for (const [nombre, { orden, effort }] of Object.entries(REPARTO)) {
+    const rol = r.roles[nombre];
+    assert.equal(rol.primario, orden[0], `primario de ${nombre}`);
+    assert.deepEqual(rol.permitidos.slice(0, orden.length), orden, `inicio de permitidos de ${nombre}`);
+    assert.equal(rol.permitidos.at(-1), ID, `DeepSeek al final en ${nombre}`);
+    assert.deepEqual([...rol.permitidos].sort(), [...GEMINI, ID].sort(), `permitidos de ${nombre}`);
+    assert.deepEqual([rol.effort, rol.effort_reintento], effort, `effort de ${nombre}`);
+  }
+  for (const id of GEMINI) assert.equal(r.models[id].ejecutor, 'antigravity', id);
+});
+
+test('cada rol delega a su primario con su effort; el reintento sube y los modelos sin xhigh no lo inventan', () => {
+  const r = real();
+  const res = (rol, extra = {}) => resolverDelegacion(r, { rol, ...extra });
+  assert.equal(res('implementar').modelo, NEON);
+  assert.equal(res('implementar').slug, 'gemini-4-neon-medium');
+  assert.equal(res('implementar', { intento: 2 }).slug, 'gemini-4-neon-xhigh');
+  assert.equal(res('frontend').slug, 'gemini-4-neon-high');
+  assert.equal(res('explorar').slug, 'gemini-4-hydrogen-low');
+  assert.equal(res('tests').slug, 'gemini-4-hydrogen-medium');
+  assert.equal(res('analizar').slug, 'gemini-4-carbon-medium');
+  assert.equal(res('analizar', { intento: 2 }).slug, 'gemini-4-carbon-high');
+  assert.equal(res('mecanico').slug, 'gemini-3.8-flash-low');
+  assert.equal(res('mecanico', { intento: 2 }).slug, 'gemini-3.8-flash-medium');
+  assert.equal(res('documentar').slug, 'gemini-3.8-flash-low');
+  for (const [id, prefijo] of [[ARGON, 'gemini-4-argon'], [CARBON, 'gemini-4-carbon'], [FLASH, 'gemini-3.8-flash']]) {
+    assert.equal(res('implementar', { modelo: id }).slug, `${prefijo}-medium`);
+    assert.equal(res('implementar', { modelo: id, intento: 2 }).slug, `${prefijo}-high`);
+    assert.equal(res('explorar', { modelo: id }).slug, `${prefijo}-low`);
+  }
+  // DeepSeek sigue disponible con --modelo.
+  assert.equal(res('implementar', { modelo: ID }).ejecutor, 'command_code');
 });
 
 test('rechaza un effort que el modelo no acepta', () => {

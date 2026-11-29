@@ -1,9 +1,10 @@
 # Orquestador multimodelo 0.4 · instalación global
 
 Claude Code con Opus planifica, elige un rol para cada subtarea y revisa el resultado. La ejecución la hace
-un modelo más barato, dentro de un sandbox del sistema operativo: por defecto DeepSeek V4.1 Flash Fast a través
-de Command Code, y opcionalmente Gemini a través de Antigravity CLI (`agy`). Si los intentos delegados de una
-tarea fallan, `orq` la escala a un subagente nativo de Claude.
+un modelo más barato, dentro de un sandbox del sistema operativo: por defecto cinco modelos Gemini (Neon,
+Hydrogen, Argon, Carbon y 3.8 Flash) a través de Antigravity CLI (`agy`), con DeepSeek V4.1 Flash Fast a través
+de Command Code al final de la lista. Si los intentos delegados de una tarea fallan, `orq` la escala a un
+subagente nativo de Claude.
 
 Se instala **una vez para tu usuario** y funciona en todos tus repos, sin copiar nada dentro de cada uno.
 
@@ -12,7 +13,7 @@ Se instala **una vez para tu usuario** y funciona en todos tus repos, sin copiar
 - macOS o Linux, con Node.js 20 o superior y git.
 - Claude Code.
 - Command Code 0.26.21 o superior, con sesión iniciada (`npm i -g command-code@latest`). Para medir tokens hace falta la 1.0 o superior.
-- Opcional, para los modelos `antigravity/*`: Antigravity CLI 1.5.4 o superior, autenticado (ver [Antigravity](#antigravity-agy)).
+- Antigravity CLI 1.5.4 o superior, autenticado (ver [Antigravity](#antigravity-agy)). Los modelos `antigravity/*` son el primario de todos los roles, así que sin `agy` `orq doctor` falla. Para trabajar solo con Command Code, pon `deepseek/deepseek-v4.1-flash-fast` como `primario` de cada rol en tu `models.yaml`.
 - En Linux, para el sandbox: bubblewrap (`bwrap`). En macOS se usa `sandbox-exec`, que viene con el sistema.
 
 ## Instalación
@@ -157,11 +158,26 @@ Pase lo que pase durante la delegación (un error de git, una señal que corta a
 
 ## Antigravity (agy)
 
-Los modelos `antigravity/*` del registro corren en [Antigravity CLI](https://antigravity.google/docs/cli/headless/) en modo headless. Vienen dos, en estado `en_prueba` y permitidos en todos los roles, aunque el primario de cada rol sigue siendo DeepSeek. Son Gemini 4 Neon (el más capaz para código y agentes) y Gemini 4 Hydrogen (rápido y el más barato por tarea). Se eligieron con los datos de noviembre de 2026 de [Artificial Analysis](https://artificialanalysis.ai/models/gemini-4-neon) y de la [página de modelos de Google DeepMind](https://deepmind.google/models/gemini/); según esos datos, Argon y 3.8 Flash rinden menos por costo. Opus los pide con `--modelo`:
+Los modelos `antigravity/*` del registro corren en [Antigravity CLI](https://antigravity.google/docs/cli/headless/) en modo headless. Vienen cinco, en estado `en_prueba`: Gemini 4 Neon (el más capaz para código y agentes), Hydrogen (rápido y el más barato por tarea), Argon, Carbon y Gemini 3.8 Flash. Son los primeros de la lista `permitidos` de todos los roles y DeepSeek va al final. Cada rol tiene su propio primario y su primer reintento con otro modelo:
+
+| Rol | Primario | Primer reintento con otro modelo | Effort (1.º → reintento) | Por qué |
+| --- | --- | --- | --- | --- |
+| `explorar` | Hydrogen | Neon | off → low | Volumen, barato y rápido |
+| `analizar` | Carbon | Neon (Argon como segunda opinión) | low → high | Un error no deja un diff que Opus pueda contrastar con el plan |
+| `mecanico` | 3.8 Flash | Hydrogen | off → low | Opus deja la tarea totalmente especificada |
+| `implementar` | Neon | Carbon | low → max | Donde fallar sale caro; effort bajo porque la fase llega especificada, y el reintento sube a xhigh |
+| `frontend` | Neon | Carbon | high → max | Traducir un mockup exige razonar y ver |
+| `tests` | Hydrogen | Neon | low → high | Opus lista los casos y el modelo los traduce a código |
+| `documentar` | 3.8 Flash | Hydrogen | off → low | Acotado a `docs/` y revisado por Opus |
+
+El reparto asume que Opus entrega cada tarea totalmente especificada (objetivo, archivos, criterios y cómo se verifica). Es un reparto inicial: Neon e Hydrogen se apoyan en los datos de noviembre de 2026 de [Artificial Analysis](https://artificialanalysis.ai/models/gemini-4-neon) y de la [página de modelos de Google DeepMind](https://deepmind.google/models/gemini/); de Argon, Carbon y 3.8 Flash solo hay datos de agregadores, así que sus fortalezas y debilidades en el registro son hipótesis hasta que `orq scorecard` acumule delegaciones revisadas (tasa de aprobación al primer intento por modelo y rol). Los precios cambian: verifícalos antes de apoyarte en ellos.
+
+`orq` delega al primario del rol sin que se lo pidan. Con `max_intentos: 2` solo se prueban dos modelos por tarea, así que el segundo intento es el mismo modelo con más effort o, si falló por falta de capacidad, el siguiente de la lista, que Opus pide con `--modelo`:
 
 ```bash
-orq delegar implementar --modelo antigravity/gemini-4-neon <<'PROMPT' ... PROMPT
-orq delegar implementar --continuar <tarea> --modelo antigravity/gemini-4-neon <<'PROMPT' ... PROMPT   # reintento con otro modelo
+orq delegar implementar <<'PROMPT' ... PROMPT                                                                # Neon (primario de implementar)
+orq delegar implementar --continuar <tarea> --modelo antigravity/gemini-4-carbon <<'PROMPT' ... PROMPT       # reintento con el siguiente
+orq delegar mecanico --modelo deepseek/deepseek-v4.1-flash-fast <<'PROMPT' ... PROMPT                         # tarea mínima, sin los ~40 s de agy
 ```
 
 Cada modelo traduce los niveles de effort de orq a slugs de `agy models` (agy codifica el effort en el slug):
@@ -176,7 +192,9 @@ models:
     efforts: { off: gemini-4-neon-low, low: gemini-4-neon-medium, high: gemini-4-neon-high, max: gemini-4-neon-xhigh }
 ```
 
-Para sumar otro (Gemini 4 Argon, Gemini 3.8 Flash, los Orchestrator, Claude o GPT-OSS a través de agy), copia la entrada con los slugs que lista `agy models`, agrégalo a los `permitidos` de los roles y corre `orq verificar --modelo <id>`.
+Argon, Carbon y 3.8 Flash no tienen slug `xhigh` en `agy models`: su nivel `max` apunta a `high`, así que un reintento con effort `max` no sube de nivel en ellos.
+
+Para sumar otro (los Orchestrator, Claude o GPT-OSS a través de agy), copia la entrada con los slugs que lista `agy models`, agrégalo a los `permitidos` de los roles (en el orden de preferencia que quieras) y corre `orq verificar --modelo <id>`.
 
 **Cómo lo invoca `orq`**, según lo verificado con agy 1.5.4:
 

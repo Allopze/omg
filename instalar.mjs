@@ -58,7 +58,8 @@ const REGISTROS_PUBLICADOS = [
   'f53a1816a7e8a0094814f9e0eb378ec5224931e84bada00bae9a0e3ba1cce76d', // 0.4.0
   'bbc5dc8000390572ba92460fc9d0c3ca020cf20434452301bd582a24d2ad1778', // 0.4.1 (pre-publicación)
   '6a6201a22c80cbbed2eb302c45804cae3fca844e7b91e54e5fa5c848141f8a70', // 0.4.1
-  '8d5a1983172217096795a523749e9de053898ff9938d9f698dffa039fc6278d8', // 0.4.1 (actual)
+  '8d5a1983172217096795a523749e9de053898ff9938d9f698dffa039fc6278d8', // 0.4.1 (DeepSeek primario, commit 6f7500b)
+  '25e3fd945863fa4612f2faa17427cfb4ad2aaa812710d516eaf97aa754994a47', // 0.4.1 (actual: los cinco Gemini, reparto por rol)
 ];
 
 function fallar(mensaje) {

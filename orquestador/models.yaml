@@ -89,7 +89,16 @@ models:
   # (agy codifica el effort en el slug). `max` solo se usa en reintentos (effort_reintento), así que el
   # costo extra de xhigh aparece cuando el primer intento falló. Datos de noviembre de 2026: índice de
   # Artificial Analysis y benchmarks de la página de modelos de Google DeepMind. En agy también están
-  # Gemini 4 Argon, Gemini 3.8 Flash, los Orchestrator, Claude y GPT-OSS.
+  # los Orchestrator, Claude y GPT-OSS.
+  # Reparto por rol: los cinco Gemini van primero en `permitidos` y DeepSeek al final. El primero de cada lista
+  # es el primario y el segundo, el modelo al que Opus pasa en el primer reintento con otro modelo.
+  #   Neon        implementar, frontend: donde fallar sale caro (y tiene xhigh para el reintento).
+  #   Hydrogen    explorar, tests: volumen, barato y rápido.
+  #   Carbon      analizar: un error no deja un diff que Opus pueda contrastar con el plan.
+  #   3.8 Flash   mecanico, documentar: Opus deja la tarea totalmente especificada.
+  #   Argon       segunda opinión en analizar (menor tasa de alucinación); sin primario.
+  # Es un reparto inicial (hipótesis): `orq scorecard` dice qué modelo aprueba al primer intento en cada rol.
+  # Datos de noviembre de 2026 de agregadores (Artificial Analysis, LLM Stats, Requesty); verifica los precios.
   antigravity/gemini-4-neon:
     ejecutor: antigravity
     estado: en_prueba
@@ -116,11 +125,52 @@ models:
     fortalezas: "Rápido y el más barato por tarea (~160 tok/s; índice AA 51-54, por encima de Argon); flujos agénticos del día a día"
     debilidades: "Menos sólido que Neon en código difícil (Terminal-Bench 4.1: 57,0 %); ~40 s de arranque de agy por llamada"
 
+  # Argon, Carbon y 3.8 Flash no tienen slug xhigh en agy (verificado con `orq verificar --sin-llamadas`):
+  # `max` usa el nivel más alto disponible (high), así que un reintento con effort max no sube de nivel.
+  antigravity/gemini-4-argon:
+    ejecutor: antigravity
+    estado: en_prueba
+    permisos: escritura
+    repos_sensibles: prohibido
+    efforts:
+      off: gemini-4-argon-low
+      low: gemini-4-argon-medium
+      high: gemini-4-argon-high
+      max: gemini-4-argon-high
+    fortalezas: "Hipótesis: la menor tasa de alucinación (índice AA ~50); segunda opinión en analizar"
+    debilidades: "Hipótesis: puntúa menos que Neon y Carbon, y desde el 1 dic cuesta más por token que Neon (~$4/$20 por 1M); sin xhigh; ~40 s de arranque de agy por llamada"
+
+  antigravity/gemini-4-carbon:
+    ejecutor: antigravity
+    estado: en_prueba
+    permisos: escritura
+    repos_sensibles: prohibido
+    efforts:
+      off: gemini-4-carbon-low
+      low: gemini-4-carbon-medium
+      high: gemini-4-carbon-high
+      max: gemini-4-carbon-high
+    fortalezas: "Hipótesis: líder en conocimiento y razonamiento (índice AA 59 en nov 2026); primario de analizar y primer reintento de implementar y frontend"
+    debilidades: "Hipótesis: en su lanzamiento solo para usuarios seleccionados (sin verificar con llamadas reales); desde el 1 dic cuesta ~$4/$20 por 1M; sin xhigh; ~40 s de arranque de agy por llamada"
+
+  antigravity/gemini-3.8-flash:
+    ejecutor: antigravity
+    estado: en_prueba
+    permisos: escritura
+    repos_sensibles: prohibido
+    efforts:
+      off: gemini-3.8-flash-low
+      low: gemini-3.8-flash-medium
+      high: gemini-3.8-flash-high
+      max: gemini-3.8-flash-high
+    fortalezas: "Hipótesis: el más barato y el de menor latencia al primer token; primario de mecanico y documentar, donde la tarea llega totalmente especificada"
+    debilidades: "Hipótesis: índice AA ~31, la mitad que Neon: no sirve para tareas que exigen criterio; sin xhigh; ~40 s de arranque de agy por llamada"
+
 roles:
   explorar:
     descripcion: "Exploración amplia cuando el repo es demasiado grande para el subagente Explore (Haiku)"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-4-hydrogen
+    permitidos: [antigravity/gemini-4-hydrogen, antigravity/gemini-4-neon, antigravity/gemini-4-argon, antigravity/gemini-4-carbon, antigravity/gemini-3.8-flash, deepseek/deepseek-v4.1-flash-fast]
     effort: off
     effort_reintento: low
     escala_a: [nativo:sonnet]
@@ -130,8 +180,8 @@ roles:
 
   analizar:
     descripcion: "Análisis amplio de repo o contexto largo, solo lectura"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-4-carbon
+    permitidos: [antigravity/gemini-4-carbon, antigravity/gemini-4-neon, antigravity/gemini-4-argon, antigravity/gemini-4-hydrogen, antigravity/gemini-3.8-flash, deepseek/deepseek-v4.1-flash-fast]
     effort: low
     effort_reintento: high
     escala_a: [nativo:sonnet]
@@ -141,8 +191,8 @@ roles:
 
   mecanico:
     descripcion: "Cambios mecánicos: renombres, formato, ajustes repetitivos"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-3.8-flash
+    permitidos: [antigravity/gemini-3.8-flash, antigravity/gemini-4-hydrogen, antigravity/gemini-4-neon, antigravity/gemini-4-argon, antigravity/gemini-4-carbon, deepseek/deepseek-v4.1-flash-fast]
     effort: off
     effort_reintento: low
     escala_a: [nativo:sonnet]
@@ -153,9 +203,11 @@ roles:
 
   implementar:
     descripcion: "Implementar una fase de PLAN.md"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
-    effort: high
+    primario: antigravity/gemini-4-neon
+    permitidos: [antigravity/gemini-4-neon, antigravity/gemini-4-carbon, antigravity/gemini-4-hydrogen, antigravity/gemini-4-argon, antigravity/gemini-3.8-flash, deepseek/deepseek-v4.1-flash-fast]
+    # low y no high: Opus entrega la fase especificada (objetivo, archivos, criterios) y el modelo necesita menos
+    # razonamiento propio, que se factura como tokens de salida. El reintento sube a max (xhigh en Neon).
+    effort: low
     effort_reintento: max
     escala_a: [nativo:sonnet]
     max_intentos: 2
@@ -167,8 +219,8 @@ roles:
 
   frontend:
     descripcion: "Frontend desde mockup o captura"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-4-neon
+    permitidos: [antigravity/gemini-4-neon, antigravity/gemini-4-carbon, antigravity/gemini-4-hydrogen, antigravity/gemini-4-argon, antigravity/gemini-3.8-flash, deepseek/deepseek-v4.1-flash-fast]
     effort: high
     effort_reintento: max
     escala_a: [nativo:sonnet]
@@ -179,8 +231,8 @@ roles:
 
   tests:
     descripcion: "Escribir o completar tests"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-4-hydrogen
+    permitidos: [antigravity/gemini-4-hydrogen, antigravity/gemini-4-neon, antigravity/gemini-4-argon, antigravity/gemini-4-carbon, antigravity/gemini-3.8-flash, deepseek/deepseek-v4.1-flash-fast]
     effort: low
     effort_reintento: high
     escala_a: [nativo:sonnet]
@@ -191,8 +243,8 @@ roles:
 
   documentar:
     descripcion: "Documentación y resúmenes, solo dentro de docs/"
-    primario: deepseek/deepseek-v4.1-flash-fast
-    permitidos: [deepseek/deepseek-v4.1-flash-fast, antigravity/gemini-4-neon, antigravity/gemini-4-hydrogen]
+    primario: antigravity/gemini-3.8-flash
+    permitidos: [antigravity/gemini-3.8-flash, antigravity/gemini-4-hydrogen, antigravity/gemini-4-neon, antigravity/gemini-4-argon, antigravity/gemini-4-carbon, deepseek/deepseek-v4.1-flash-fast]
     effort: off
     effort_reintento: low
     escala_a: [nativo:haiku]
