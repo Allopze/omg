@@ -98,7 +98,10 @@ orq verificar --capacidades --guardar             # solo sonda --skill y --outpu
 orq verificar --guardar                           # pruebas reales completas con prompts mínimos
 orq verificar --modelo antigravity/gemini-4-neon  # solo ese modelo (cada llamada a agy tarda ~40 s)
 orq verificar --ejecutor command_code --guardar   # solo ese ejecutor
+orq verificar --cuentas                           # una llamada mínima por ejecutor: ¿hay créditos, cuota y autenticación?
 ```
+
+Que un ejecutor esté instalado no dice si su cuenta puede usarse: `--cuentas` lo comprueba con una sola llamada por ejecutor. Además, `orq estado` avisa cuando la última delegación de un ejecutor falló por créditos, cuota o autenticación.
 
 La corrida con llamadas comprueba, por cada modelo de la whitelist:
 
@@ -152,7 +155,24 @@ Además del sandbox, `orq` compara antes y después de cada delegación:
 
 Lo protegido se vuelve a comprobar después de `validar`, que ejecuta código del agente. Si el agente crea un repo git dentro del worktree o agrega submódulos, tampoco se commitea: git podría ejecutar su configuración fuera del sandbox.
 
-Si algo de eso cambió, el resumen lo marca como `⚠ INTEGRIDAD` y `orq` sale con código 5. Si cambió la configuración de git, `orq` no vuelve a ejecutar git (ni `add` ni `commit`). Desde `orq`, git nunca ejecuta hooks, fsmonitor ni submódulos, y los commits no se firman con tu llave.
+Si algo de eso cambió, el resumen lo marca como `⚠ INTEGRIDAD` y `orq` sale con código 5. Si cambió la configuración de git, `orq` no vuelve a ejecutar git (ni `add` ni `commit`) y el aviso nombra las claves que cambiaron (sin sus valores). Desde `orq`, git nunca ejecuta hooks, fsmonitor ni submódulos, y los commits no se firman con tu llave.
+
+Dos cosas que cambian solas no cuentan:
+
+- **Las claves `branch.<rama>.vscode-merge-base` de `.git/config`.** VS Code las escribe cada vez que ve una rama nueva (también las `delegar/*`, incluso las de otras delegaciones en paralelo). Git no ejecuta nada con ellas. Cualquier otro cambio en `.git/config`, incluso dentro de la misma sección de rama, sigue contando.
+- **`~/.claude/skills/synced`.** Claude Code la sincroniza por su cuenta. Dentro del sandbox no es escribible (todo `~/.claude` está cerrado); sin sandbox, un cambio ahí ya no se detecta.
+
+#### Después de un código 5: `orq aceptar`
+
+Cuando un intento termina con código 5, su trabajo queda **sin commit** en el worktree: el resumen lo lista como `archivos sin commit` (comparando el sistema de archivos, sin git), y `git diff <base>...<rama>` no lo muestra. `orq validar` se niega a correr en ese estado, porque al terminar descartaría esos cambios.
+
+Si revisas la alerta y es un falso positivo, `orq aceptar <tarea>` commitea esos cambios en la rama de la tarea:
+
+1. Sin ejecutar git sobre lo que tocó el agente, comprueba que el `.git` del worktree sigue apuntando a su repo y a su rama.
+2. Compara la configuración de git que ejecuta programas (filtros, `textconv`, `hooksPath`, `fsmonitor`, `sshCommand`, `include`…) y los hooks instalados con los que había al crear el worktree. Si apareció o cambió algo, se niega (código 5) y lo muestra con sus valores. Si es tuyo (por ejemplo `git-lfs` o `husky`), repite con `--confiar-config`, y eso queda como nueva línea base.
+3. Arma el commit con plumbing (`hash-object --no-filters`, un índice temporal, `commit-tree`, `update-ref`): no corre hooks ni filtros aunque la configuración los tuviera. Los archivos con atributo `filter` (como los de `git-lfs`) no los commitea: tendrías que hacerlo tú.
+
+Claude Code te pide permiso cada vez que quiere ejecutar `orq aceptar`: no está en la lista de comandos permitidos.
 
 Pase lo que pase durante la delegación (un error de git, una señal que corta a `orq`), el intento queda registrado y el resumen se imprime con sus alertas.
 
@@ -260,7 +280,8 @@ roles:
 ```
 
 - **`preparar`:** lo que dejen esos comandos sin ignorar en git (por ejemplo, un `.env` copiado) se queda en el worktree pero nunca se commitea. Usa comandos que no modifiquen archivos versionados (`npm ci`, no `npm install`). Si un comando falla, no se delega y el worktree se elimina.
-- **`validar`:** el resultado (✔ o ✘, con las últimas líneas del comando que falló) aparece en el resumen, queda en el log y alimenta el scorecard. Lo que dejen sin ignorar en git se descarta.
+- **`validar`:** el resultado (✔ o ✘, con las últimas líneas del comando que falló) aparece en el resumen, queda en el log y alimenta el scorecard. Lo que dejen sin ignorar en git se descarta. `orq validar` corre sobre el último commit de la rama: si el worktree tiene cambios sin commit, se niega (código 2) en vez de borrarlos.
+- **Puertos:** cada tarea de escritura tiene un bloque propio de 10 puertos, a partir de 20000. Llega a `preparar`, a `validar` y al modelo delegado como `ORQ_PUERTO_BASE` y `ORQ_PUERTO_FIN`, y el prompt le dice al modelo que use solo esos puertos. Así, dos delegaciones en paralelo no levantan la app en el mismo puerto. Úsalos en los comandos (`PORT=$ORQ_PUERTO_BASE npm run dev`).
 - **`roles`:** puedes ajustar `effort`, `effort_reintento`, `skills`, `max_archivos` y `rutas_permitidas` de roles que ya existen.
 
 Haz commit del archivo para que aplique a quien trabaje en el repo.
@@ -272,8 +293,8 @@ Abre Claude Code con Opus en cualquier repo (`claude --model opus --effort high`
 1. Ejecuta `orq estado`: sensibilidad, roles efectivos y cuándo usar cada uno, sandbox, `preparar`/`validar`, tareas abiertas y worktrees pendientes.
 2. Escribe `PLAN.md` por fases y te lo muestra.
 3. Delega cada fase con `orq delegar <rol> <<'PROMPT' ... PROMPT`. Cada delegación de escritura queda commiteada en la rama `delegar/<tarea>` de su propio worktree. El prompt enviado se guarda en `~/.claude/orquestador/logs/salidas/<id>.prompt.md`.
-4. Revisa el diff y el resultado de `validar`; si hace falta correr más tests, lo hace con `orq validar <tarea> [-- comando]`, dentro del sandbox, nunca en su propia shell. Registra el resultado con `orq revision <id del intento> aprobado|ajustado|corregido`. `ajustado` es para cuando Opus corrigió algo trivial en el worktree (cuenta como aprobado); ese commit lo hace sin hooks.
-5. Si no se aprueba, reintenta con `orq delegar <rol> --continuar <tarea>`. `orq` calcula el intento, reutiliza el worktree y, cuando se agotan los intentos, indica a qué subagente escalar.
+4. Revisa el diff y el resultado de `validar`; si hace falta correr más tests, lo hace con `orq validar <tarea> [-- comando]`, dentro del sandbox, nunca en su propia shell. Registra el resultado con `orq revision <id del intento> aprobado|ajustado|corregido`. `ajustado` es para cuando Opus corrigió algo trivial en el worktree (cuenta como aprobado); ese commit lo hace sin hooks. Si el intento terminó con código 5, Opus se detiene y te muestra la alerta; si confirmas que es un falso positivo, usa `orq aceptar <tarea>` (ver [Después de un código 5](#después-de-un-código-5-orq-aceptar)).
+5. Si no se aprueba, reintenta con `orq delegar <rol> --continuar <tarea>`. `orq` calcula el intento, reutiliza el worktree y, cuando se agotan los intentos, indica a qué subagente escalar. Si el ejecutor falla por la cuenta (sin créditos, cuota o rate limit, autenticación), ese intento no cuenta y `orq` lo repite enseguida con el siguiente modelo permitido del rol.
 6. Te propone `git merge --no-ff <rama>` (requiere tu confirmación) y después `orq limpiar`.
 
 ### Dónde quedan los worktrees
@@ -295,26 +316,27 @@ En ese caso, agrega `dir_externo` a `permissions.additionalDirectories` de Claud
 | `orq delegar <rol> [--continuar <tarea> \| --worktree <ruta>] [--modelo ID] [--fase T] [--prompt-archivo R] [--dry-run]` | Delega al modelo del rol (lo usa Opus) |
 | `orq revision <id del intento> aprobado\|ajustado\|corregido [--nota]` | Registra la revisión de ese intento |
 | `orq validar <tarea> [-- comando]` | Corre los `validar` del repo (o el comando) en el worktree, dentro del sandbox |
+| `orq aceptar <tarea> [--confiar-config] [--nota]` | Commitea lo que un intento dejó sin commit (tras un falso positivo de integridad), sin hooks ni filtros |
 | `orq ver <id\|tarea>` | Inspecciona el estado, prompt, log de salida y diff de una delegación o tarea |
 | `orq estado [--resumen] [--json]` | Configuración efectiva del repo actual |
 | `orq init [--sensible] [--forzar]` | Crea los ajustes del repo |
 | `orq limpiar [--descartar <id\|ruta\|rama>] [--resueltas] [--logs] [--simular]` | Elimina worktrees integrados (o resueltos), poda logs antiguos o descarta uno sin integrar |
 | `orq scorecard [--desde AAAA-MM-DD] [--aqui \| --repo N] [--detalle] [--json]` | Métricas por delegación y por tarea, con sugerencias |
-| `orq verificar [--sin-llamadas] [--capacidades] [--guardar] [--modelo ID] [--ejecutor N]` | Fase 0 |
+| `orq verificar [--sin-llamadas] [--capacidades] [--cuentas] [--guardar] [--modelo ID] [--ejecutor N]` | Fase 0 y estado de las cuentas |
 | `orq doctor` | Diagnóstico de la instalación y del repo |
 
-Claude Code puede usar sin pedir permiso `delegar`, `revision`, `validar`, `estado`, `scorecard` y `doctor`. Para `limpiar`, `init` y `verificar` te pide confirmación.
+Claude Code puede usar sin pedir permiso `delegar`, `revision`, `validar`, `estado`, `scorecard` y `doctor`. Para `aceptar`, `limpiar`, `init` y `verificar` te pide confirmación.
 
 ### Códigos de salida de `orq delegar`
 
 | Código | Significa |
 | --- | --- |
 | 0 | Terminó (revisa el resumen) |
-| 1 | Falló: `preparar` falló, el modelo delegado terminó con error o sin respuesta, o `orq` falló a mitad de camino. El código propio del ejecutor (por ejemplo, 5 = rate limit en Command Code) queda en el resumen y en el log, nunca como código de `orq` |
+| 1 | Falló: `preparar` falló, el modelo delegado terminó con error o sin respuesta, o `orq` falló a mitad de camino. El código propio del ejecutor (por ejemplo, 5 = rate limit en Command Code) queda en el resumen y en el log, nunca como código de `orq`. Una falla de la cuenta (créditos, cuota, autenticación) no cuenta como intento: `orq` pasa por su cuenta al siguiente modelo permitido y sale con 1 únicamente si no queda ninguno |
 | 2 | Uso o configuración: rol o tarea desconocidos, prompt vacío, registro inválido, ejecutor no instalado |
 | 3 | Bloqueado: fuera de whitelist, modelo retirado, repo sensible, orquestador desactivado o sandbox obligatorio no disponible |
 | 4 | Escalar: se agotaron los intentos con los modelos delegados |
-| 5 | Integridad: el modelo delegado tocó algo fuera de su worktree. Opus se detiene y te avisa |
+| 5 | Integridad: el modelo delegado tocó algo fuera de su worktree. Opus se detiene y te avisa. El trabajo queda sin commit; si es un falso positivo, `orq aceptar <tarea>` |
 | 124 | Timeout: se terminó el ejecutor junto con los procesos que lanzó |
 | 130 / 143 | Interrumpido por señal (`SIGINT` / `SIGTERM`): el intento queda registrado y puedes retomarlo con `--continuar <tarea>` (recupera `<tarea>` con `orq estado`) |
 
@@ -361,6 +383,7 @@ O por separado: `cd orquestador && npm test` y `node --test pruebas/*.test.mjs`.
 - **Antigravity con tu cuenta personal** está fuera de lo que Google soporta en planes de consumo (ver [Antigravity](#antigravity-agy)). Con una API key o un proyecto de Google Cloud no hay ese problema, pero se paga por token.
 - **Las reglas de `git diff`, `git log` y `git status`** quedan permitidas a nivel de usuario, o sea, en todos tus proyectos. Son de solo lectura.
 - **El commit en el worktree se hace sin hooks.** Los tests y el lint se corren con `validar` (al delegar o con `orq validar`).
+- **La detección de fallas de cuenta es por texto.** `orq` busca mensajes de créditos, cuota, rate limit o autenticación en el error del ejecutor (nunca en la respuesta del modelo), más los códigos 3 y 5 de Command Code. Un mensaje que no reconozca cuenta como intento fallido, como antes.
 - **La limpieza del entorno es por nombre de variable.** Se quitan las que parecen secretos (`TOKEN`, `SECRET`, `API_KEY`, `_AUTH`…); un secreto en una variable con otro nombre llegaría al agente.
 - **Un proceso que se desprende de su grupo** (un demonio que hace `setsid`) sobrevive al final de la delegación. Sigue dentro del sandbox, pero `orq` no puede terminarlo.
 - **Windows no está soportado** por el instalador (el comando `orq` es un script `sh`).

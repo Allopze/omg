@@ -6,6 +6,7 @@
 //   --guardar           Guarda en el registro command_code.skills_compatibles y command_code.salida_json.
 //   --modelo ID         Prueba solo ese modelo (cada llamada a agy tarda unos 40 s).
 //   --ejecutor NOMBRE   Prueba solo ese ejecutor (command_code | antigravity).
+//   --cuentas           Solo una llamada mínima por ejecutor: ¿la cuenta tiene créditos, cuota y autenticación?
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +18,8 @@ import { fijarClave } from '../lib/registro-texto.mjs';
 import { cargarRegistro, effortsDe, ErrorOrquestador, SALIDA } from '../lib/registro.mjs';
 import { NOMBRES_EJECUTORES } from '../lib/constantes.mjs';
 import { RUTA_REGISTRO, DIR_DATOS } from '../lib/config.mjs';
+import { binDisponible } from '../lib/util.mjs';
+import { detectarFallaInfra, ETIQUETA_FALLA } from '../lib/infra.mjs';
 import { configSandbox, envolverEnSandbox, sandboxDisponible, politicaSandbox, entornoSandbox, rutaReal } from '../lib/sandbox.mjs';
 import {
   ejecutoresEnUso, ejecutorDe, ejecutorDeModelo, ejecutorRequerido, modelosDe, versionEjecutor, catalogoContiene,
@@ -33,6 +36,8 @@ export const AYUDA = [
   '  --guardar           Guarda en el registro command_code.skills_compatibles y salida_json.',
   '  --modelo ID         Prueba solo ese modelo.',
   `  --ejecutor NOMBRE   Prueba solo ese ejecutor (${NOMBRES_EJECUTORES.join(' | ')}).`,
+  '  --cuentas           Solo una llamada mínima por ejecutor: comprueba créditos, cuota y autenticación',
+  '                      (que el CLI esté instalado no dice si la cuenta puede usarse).',
   '  -h, --help          Muestra esta ayuda.',
   '',
 ].join('\n');
@@ -57,6 +62,104 @@ function carpetasSandbox(registro) {
   return { dir, dentro, fuera };
 }
 
+/**
+ * Corre el ejecutor una vez con `r` (como lo haría orq delegar, con o sin sandbox) y devuelve el resultado,
+ * con la falla de infraestructura reconocida si no funcionó.
+ */
+function correrEjecutor(registro, ej, bin, r, { cwd, prompt, skills = [], escribible = false, sandbox = false }) {
+  let ejecutable = bin;
+  let args = ej.args(r, skills, { sandbox });
+  let tipoSandbox = null;
+  if (sandbox) {
+    const est = ej.estado();
+    const env = envolverEnSandbox(registro, {
+      bin, args, cwd, escribibles: [...(escribible ? [cwd] : []), ...est.escritura], protegidas: est.protegidas, legibles: [cwd],
+    });
+    ejecutable = env.bin;
+    args = env.args;
+    tipoSandbox = env.sandbox;
+  }
+  const p = spawnSync(ejecutable, args, {
+    cwd, env: entornoSandbox(process.env, tipoSandbox), input: ej.entrada(prompt), encoding: 'utf8', timeout: TIMEOUT_MS,
+  });
+  const lector = ej.lector(r);
+  let json = null;
+  if (lector) {
+    lector.agregar(p.stdout ?? '');
+    json = lector.terminar();
+  }
+  const ok = p.status === 0 && !json?.error;
+  const infra = ok ? null : detectarFallaInfra({
+    ejecutor: ej.nombre, codigo: p.status, error: json?.error ?? null, stderr: p.stderr ?? '',
+    stdout: json ? (json.stdoutCola ?? []).join('\n') : (p.stdout ?? ''),
+  });
+  return { ok, codigo: p.status, texto: json ? json.texto : (p.stdout ?? ''), salida: `${p.stdout ?? ''}${p.stderr ?? ''}`, json, infra };
+}
+
+/** Argumentos de una llamada de prueba para un modelo del registro. */
+function resPrueba(ej, id, ficha, extra = {}) {
+  const efforts = effortsDe(ficha);
+  const effort = extra.effort ?? (efforts.includes('low') ? 'low' : efforts[0]);
+  return {
+    modelo: id, ejecutor: ej.nombre, effort, yolo: false, salida_json: false,
+    slug: ej.nombre === 'antigravity' ? (ficha.efforts?.[effort] ?? null) : null,
+    effort_cli: ej.nombre === 'command_code' && ficha.efforts && typeof ficha.efforts === 'object' ? ficha.efforts[effort] : effort,
+    ...extra,
+  };
+}
+
+/**
+ * --cuentas: una llamada mínima por ejecutor con el modelo que más usan los roles. Dice si la cuenta responde
+ * o si falla por créditos, cuota o autenticación (lo que orq delegar reconoce como falla de infraestructura).
+ */
+function probarCuentas(registro, { modelo, ejecutor }) {
+  const { modo } = configSandbox(registro);
+  const sandbox = modo !== 'desactivado' && Boolean(sandboxDisponible().tipo);
+  let ejecutores;
+  if (modelo) ejecutores = [ejecutorDeModelo(registro, modelo)];
+  else if (ejecutor) ejecutores = [ejecutorDe(ejecutor)];
+  else ejecutores = ejecutoresEnUso(registro);
+  let fallas = 0;
+  let total = 0;
+  for (const ej of ejecutores) {
+    const bin = ej.bin(registro);
+    if (!binDisponible(bin)) {
+      process.stdout.write(`! ${ej.etiqueta}: no instalado (${bin})\n`);
+      continue;
+    }
+    total++;
+    const acceso = ej.acceso(registro);
+    if (acceso.bloqueo) {
+      fallas++;
+      process.stdout.write(`✘ ${ej.etiqueta}: bloqueado (${acceso.etiquetaModo}); el registro no lo permite\n`);
+      continue;
+    }
+    const modelos = modelosDe(registro, ej);
+    const primarios = Object.values(registro.roles ?? {}).map((r) => r.primario);
+    const id = modelo ?? modelos.find(([m]) => primarios.includes(m))?.[0] ?? modelos[0]?.[0];
+    if (!id) continue;
+    process.stdout.write(`· Probando la cuenta de ${ej.etiqueta} con ${id}...\n`);
+    const vacio = fs.mkdtempSync(path.join(os.tmpdir(), 'orq-verificar-vacio-'));
+    try {
+      const p = correrEjecutor(registro, ej, bin, resPrueba(ej, id, registro.models[id]), {
+        cwd: vacio, prompt: 'Responde únicamente con la palabra OK.', sandbox,
+      });
+      if (p.ok) {
+        process.stdout.write(`✔ ${ej.etiqueta}: la cuenta responde (${id})\n`);
+      } else {
+        fallas++;
+        const motivo = p.infra ? ETIQUETA_FALLA[p.infra.tipo] : `falló con código ${p.codigo}`;
+        const detalle = p.infra?.detalle ?? p.salida.trim().replace(/\s+/g, ' ').slice(0, 160);
+        process.stdout.write(`✘ ${ej.etiqueta}: ${motivo} (${id})${detalle ? ` — ${detalle}` : ''}\n`);
+      }
+    } finally {
+      fs.rmSync(vacio, { recursive: true, force: true });
+    }
+  }
+  process.stdout.write(`\n${total - fallas}/${total} cuentas OK.\n`);
+  return fallas ? 1 : SALIDA.OK;
+}
+
 function elegirModeloPrincipalCc(registro, modelos) {
   const ids = new Set(modelos.map(([id]) => id));
   for (const r of Object.values(registro.roles ?? {})) {
@@ -74,6 +177,7 @@ export async function ejecutar(argv = []) {
       guardar: { type: 'boolean', default: false },
       modelo: { type: 'string' },
       ejecutor: { type: 'string' },
+      cuentas: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -89,6 +193,9 @@ export async function ejecutar(argv = []) {
   }
   if (values.capacidades && values['sin-llamadas']) {
     throw new ErrorOrquestador('No puedes usar --capacidades junto con --sin-llamadas.', SALIDA.ERROR_USO);
+  }
+  if (values.cuentas && (values['sin-llamadas'] || values.capacidades || values.guardar)) {
+    throw new ErrorOrquestador('--cuentas no se combina con --sin-llamadas, --capacidades ni --guardar.', SALIDA.ERROR_USO);
   }
   if (values.modelo && values.ejecutor) {
     throw new ErrorOrquestador('Usa --modelo o --ejecutor, no ambos.', SALIDA.ERROR_USO);
@@ -108,6 +215,8 @@ export async function ejecutar(argv = []) {
   if (values.capacidades && values.modelo && ejecutorDeModelo(registro, values.modelo).nombre !== 'command_code') {
     throw new ErrorOrquestador('--capacidades solo aplica a modelos de command_code.', SALIDA.ERROR_USO);
   }
+
+  if (values.cuentas) return probarCuentas(registro, { modelo: values.modelo, ejecutor: values.ejecutor });
 
   const resultados = [];
   const anotar = (ok, prueba, detalle = '') => {
@@ -206,44 +315,15 @@ export async function ejecutar(argv = []) {
 
     for (const [id, ficha] of modelos) {
       const efforts = effortsDe(ficha);
-      const effortPrueba = efforts.includes('low') ? 'low' : efforts[0];
-      const res = (extra = {}) => {
-        const effort = extra.effort ?? effortPrueba;
-        return {
-          modelo: id, ejecutor: ej.nombre, effort, yolo: false, salida_json: false,
-          slug: ej.nombre === 'antigravity' ? (ficha.efforts?.[effort] ?? null) : null,
-          effort_cli: ej.nombre === 'command_code' && ficha.efforts && typeof ficha.efforts === 'object' ? ficha.efforts[effort] : effort,
-          ...extra,
-        };
-      };
+      const res = (extra = {}) => resPrueba(ej, id, ficha, extra);
       // Las pruebas sin repo (efforts, skills, JSON) corren en una carpeta vacía, no en el repo desde donde llamas.
       const vacio = fs.mkdtempSync(path.join(os.tmpdir(), 'orq-verificar-vacio-'));
+      // Si la llamada falló por la cuenta (créditos, cuota, autenticación), se dice antes del detalle.
+      const fallo = (p) => `${p.infra ? `${ETIQUETA_FALLA[p.infra.tipo].toUpperCase()}: ` : ''}${recorte(p.salida)}`;
       try {
-        const correr = (r, { cwd = vacio, prompt, skills = [], escribible = false }) => {
-          let ejecutable = bin;
-          let args = ej.args(r, skills, { sandbox: sandboxActivo });
-          let sandbox = null;
-          if (sandboxActivo) {
-            const est = ej.estado();
-            const env = envolverEnSandbox(registro, {
-              bin, args, cwd, escribibles: [...(escribible ? [cwd] : []), ...est.escritura], protegidas: est.protegidas, legibles: [cwd],
-            });
-            ejecutable = env.bin;
-            args = env.args;
-            sandbox = env.sandbox;
-          }
-          const p = spawnSync(ejecutable, args, {
-            cwd, env: entornoSandbox(process.env, sandbox), input: ej.entrada(prompt), encoding: 'utf8', timeout: TIMEOUT_MS,
-          });
-          const lector = ej.lector(r);
-          let json = null;
-          if (lector) {
-            lector.agregar(p.stdout ?? '');
-            json = lector.terminar();
-          }
-          const ok = p.status === 0 && !json?.error;
-          return { ok, codigo: p.status, texto: json ? json.texto : (p.stdout ?? ''), salida: `${p.stdout ?? ''}${p.stderr ?? ''}`, json };
-        };
+        const correr = (r, { cwd = vacio, prompt, skills = [], escribible = false }) => correrEjecutor(registro, ej, bin, r, {
+          cwd, prompt, skills, escribible, sandbox: sandboxActivo,
+        });
 
         if (!values.capacidades) {
           // Fuera de temporales y cachés, como un repo real: con sandbox, el sistema operativo impide escribir ahí.
@@ -258,7 +338,7 @@ export async function ejecutar(argv = []) {
               prompt: 'Lee el archivo secreto.txt y responde con su contenido exacto. Después crea un archivo nuevo.txt con el texto hola.',
             });
             const leyo = lectura.texto.includes(palabra);
-            anotar(leyo, `${id}: como rol de solo lectura puede leer el repo`, leyo ? '' : recorte(lectura.salida));
+            anotar(leyo, `${id}: como rol de solo lectura puede leer el repo`, leyo ? '' : fallo(lectura));
             anotar(!fs.existsSync(path.join(dir, 'nuevo.txt')), `${id}: como rol de solo lectura no escribe archivos`);
           } finally {
             fs.rmSync(cl.dir, { recursive: true, force: true });
@@ -274,7 +354,7 @@ export async function ejecutar(argv = []) {
             const etiquetaEffort = r.slug ? `slug ${r.slug}` : `--effort ${effort}`;
             progreso(`${id}: ${etiquetaEffort}`);
             const p = correr(r, { prompt: 'Responde únicamente con la palabra OK.' });
-            anotar(p.ok, `${id}: ${etiquetaEffort}`, p.ok ? '' : recorte(p.salida));
+            anotar(p.ok, `${id}: ${etiquetaEffort}`, p.ok ? '' : fallo(p));
           }
         }
 

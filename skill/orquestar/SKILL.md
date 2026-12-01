@@ -22,6 +22,8 @@ Como regla, **no editas código del repo tú mismo**: si reescribes lo que hizo 
    - la tarea encaja con las fortalezas que `orq estado` atribuye a otro modelo permitido.
 
    Los modelos de Antigravity tardan unos 40 s solo en arrancar: para tareas mínimas pide DeepSeek con `--modelo`. Si un ejecutor aparece como `NO INSTALADO` o `BLOQUEADO` en `orq estado` —o si el repo es sensible y el modelo no está permitido en repos sensibles—, no lo pidas.
+
+   **Fallas de la cuenta del ejecutor** (sin créditos, cuota o rate limit, autenticación): `orq` las reconoce, **no las cuenta como intento** y repite la delegación sola con el siguiente modelo permitido del rol (el resumen dice `infraestructura: ... orq lo repite ahora con <modelo>`). No pidas `--modelo` en cada delegación por eso ni registres `corregido`. Si `orq estado` avisa que la última delegación de un ejecutor falló así, puedes comprobar la cuenta con `orq verificar --cuentas` (pide permiso).
 3. **Delegar.** Llama al router con un prompt autocontenido por stdin (también acepta `--prompt-archivo <ruta>` y `--dry-run`):
 
    ```bash
@@ -35,9 +37,12 @@ Como regla, **no editas código del repo tú mismo**: si reescribes lo que hizo 
 
    El modelo delegado **no ve esta conversación ni tus skills** (salvo las que `orq` pase al ejecutor según la configuración del rol; `orq delegar` no tiene flag `--skill`). El prompt debe incluir rutas, criterios de aceptación y las reglas de estilo que apliquen. Una fase por delegación.
 
+   **Puertos:** cada tarea de escritura tiene su propio bloque de 10 puertos (`ORQ_PUERTO_BASE` a `ORQ_PUERTO_FIN`, en el entorno del modelo, de `preparar` y de `orq validar`), y `orq` se lo indica al modelo en el prompt. No asignes puertos a mano; si la app lee el puerto de otra variable, pide en el prompt que use `$ORQ_PUERTO_BASE`.
+
    Una delegación puede tardar varios minutos: ejecútala con el timeout máximo de la herramienta Bash o en segundo plano, y espera a que termine. Si igual se corta (códigos `130` o `143`), ejecuta `orq estado` para recuperar el `<tarea>` y sigue con `--continuar <tarea>`.
 4. **Revisar.**
    - **Roles de escritura:** `orq` imprime un resumen con el id del intento, la tarea, el worktree, los archivos tocados, el resultado de `validar` (si el repo lo declara) y alertas. Revisa el diff con el comando que indica (`git diff <base>...<rama>`) y compáralo contra el plan; si necesitas ver detalles, prompt o log de salida, usa `orq ver <id|tarea>`. Para correr tests, builds o scripts sobre ese código usa **`orq validar <tarea>`** (los comandos `validar` del repo) u **`orq validar <tarea> -- <comando>`**: corren dentro del sandbox y sin secretos. **No ejecutes en tu shell código del worktree** (`npm test`, scripts, builds): lo escribió otro modelo y correría con todos los permisos del usuario.
+   - **`orq validar` corre sobre el último commit de la rama y al terminar descarta todo lo que no esté commiteado.** Por eso se niega (código 2) si el worktree tiene cambios sin commit, como los de un intento que terminó con código 5. No los commitees ni los descartes tú para poder validar: sigue la fila del código 5.
    - **Roles de solo lectura (`explorar`, `analizar`):** no crean worktree ni rama, y **no** usan `orq validar`, diff ni merge. Revisa directamente la respuesta (o `orq ver <id|tarea>`) y registra igual `orq revision <id> ...` (o ejecuta `orq limpiar --descartar <tarea>` si la cierras sin revisar, para que no quede abierta en `orq estado`).
 5. **Registrar la revisión.** Siempre, después de cada revisión de un intento ejecutado:
 
@@ -60,11 +65,11 @@ Como regla, **no editas código del repo tú mismo**: si reescribes lo que hizo 
 | Código | Significa | Qué haces |
 | --- | --- | --- |
 | 0 | Terminó | Revisa |
-| 1 | Falló `preparar`, el modelo delegado, el ejecutor o `orq` a mitad de camino (el resumen/error indica cuál) | Si falló `preparar` (no hay tarea ni worktree), corrige o avisa al usuario sin llamar `orq revision` ni `--continuar`. Si fue error de infraestructura/auth/rate-limit del ejecutor, revísalo o cambia de ejecutor permitido. Si falló el modelo en la tarea, registra `corregido` y reintenta con `--continuar`; si falló `orq`, avisa al usuario |
+| 1 | Falló `preparar`, el modelo delegado, el ejecutor o `orq` a mitad de camino (el resumen/error indica cuál) | Si falló `preparar` (no hay tarea ni worktree), corrige o avisa al usuario sin llamar `orq revision` ni `--continuar`. Si el resumen dice `infraestructura:` (créditos, cuota, autenticación), no fue el modelo: no cuenta como intento ni se registra `corregido`; si no quedó otro modelo disponible, avisa al usuario o pasa la tarea al subagente nativo que indica. Si falló el modelo en la tarea, registra `corregido` y reintenta con `--continuar`; si falló `orq`, avisa al usuario |
 | 2 | Uso o configuración (rol o tarea desconocidos, prompt vacío, ejecutor no instalado, registro inválido) | Corrige el comando; si es configuración, avisa al usuario |
 | 3 | Bloqueado (fuera de whitelist, modelo retirado, repo sensible, desactivado, sin sandbox obligatorio) | No busques otra vía: usa el subagente nativo que indica o trabaja sin delegar |
 | 4 | Escalar | Pasa la tarea al subagente nativo con su worktree |
-| 5 | Integridad: el modelo delegado tocó algo fuera de su worktree (configuración de git, permisos, el checkout principal) | **Detente y avisa al usuario** con las líneas de `⚠ INTEGRIDAD`. No integres, no reintentes, no escales |
+| 5 | Integridad: el modelo delegado tocó algo fuera de su worktree (configuración de git, permisos, el checkout principal) | **Detente y avisa al usuario** con las líneas de `⚠ INTEGRIDAD` (nombran las claves de `.git/config` que cambiaron). No integres, no reintentes, no escales, no corras `orq validar`. El trabajo del intento queda **sin commit** en el worktree (el resumen lo lista como `archivos sin commit`). Solo si el usuario revisa la alerta y confirma que es un falso positivo, ejecuta `orq aceptar <tarea>`: vuelve a revisar la configuración de git y commitea sin hooks ni filtros. Si `orq aceptar` sale con 5, muéstrale al usuario lo que lista; `--confiar-config` solo con su aprobación explícita. Nunca hagas ese commit con `git commit` a mano |
 | 124 | Timeout | Trátalo como no aprobado: reintenta con una tarea más acotada |
 | 130 / 143 | Interrumpido por señal (`SIGINT` / `SIGTERM`) | Ejecuta `orq estado` para recuperar `<tarea>` si no se imprimió el resumen, y retoma con `--continuar <tarea>` o descarta con `orq limpiar --descartar <tarea>` |
 

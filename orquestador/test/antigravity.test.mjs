@@ -93,7 +93,8 @@ test('Antigravity: un resultado con estado ERROR se reporta como falla', () => {
   const r = orq(ctx, ['delegar', 'tests', '--modelo', HYDROGEN], { entrada: 'x', modoAgy: 'error' });
   assert.equal(r.codigo, 1);
   const [ev] = delegaciones(ctx);
-  assert.match(ev.alertas.join(' '), /Antigravity reportó un error: estado ERROR: cuota agotada/);
+  assert.match(ev.alertas.join(' '), /Antigravity reportó un error: estado ERROR: fallo simulado del modelo/);
+  assert.equal(ev.falla_infra, null, 'un error del modelo no es una falla de infraestructura');
   assert.equal(ev.exit_code, 1);
 });
 

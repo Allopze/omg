@@ -394,7 +394,7 @@ export function subagenteNativo(destino, yolo) {
 }
 
 /** Preámbulo que se antepone al prompt de Opus. DeepSeek no ve la conversación de Claude Code. */
-export function construirPrompt(res, prompt) {
+export function construirPrompt(res, prompt, { puertoBase = null } = {}) {
   const reglas = [
     'Trabaja solo dentro del directorio actual. No leas ni explores archivos fuera de él, ni procesos del sistema: '
       + 'lo que necesitas está en este directorio o en la tarea.',
@@ -402,6 +402,12 @@ export function construirPrompt(res, prompt) {
   if (res.yolo) {
     reglas.push('No hagas git commit, push, merge ni cambies de rama, y no modifiques .git: el orquestador hace el commit.');
     reglas.push('No dejes procesos corriendo en segundo plano (servidores, watchers): el orquestador los termina al final.');
+    if (Number.isInteger(puertoBase)) {
+      reglas.push(
+        `Si levantas un servidor o cualquier proceso que escuche en un puerto, usa solo los puertos ${puertoBase} a ${puertoBase + 9} ` +
+          '(variables de entorno ORQ_PUERTO_BASE y ORQ_PUERTO_FIN): otras tareas corren en paralelo y usan otros puertos.',
+      );
+    }
     if (res.max_archivos) reglas.push(`Modifica como máximo ${res.max_archivos} archivos.`);
     if (res.rutas_permitidas?.length) reglas.push(`Solo puedes crear o modificar archivos bajo: ${res.rutas_permitidas.join(', ')}.`);
   } else {

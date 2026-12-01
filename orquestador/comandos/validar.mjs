@@ -8,7 +8,9 @@
 //   orq validar <tarea> -- npm test              un comando (cada argumento se cita para el shell)
 //   orq validar <tarea> -- 'npm test && npm run lint'   un solo argumento: se pasa tal cual al shell
 //
-// No commitea: lo que deje sin ignorar en git se descarta. Códigos: 0 todo OK · 1 algo falló · 5 integridad.
+// No commitea: al terminar deja el worktree como en el último commit. Por eso se niega a correr si el worktree
+// ya tiene cambios sin commit (p. ej. un intento que terminó con código 5): los borraría.
+// Códigos: 0 todo OK · 1 algo falló · 2 uso (o cambios sin commit) · 5 integridad.
 
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -16,7 +18,9 @@ import { ErrorOrquestador, SALIDA } from '../lib/registro.mjs';
 import { registroEfectivo, rutasLogs, ARCHIVO_REPO } from '../lib/config.mjs';
 import { raizRepo, leerJsonl, nuevoId } from '../lib/util.mjs';
 import { buscarTarea } from '../lib/tareas.mjs';
-import { worktreeDeTarea, correrComandos, descartarCambios } from '../lib/worktree-tarea.mjs';
+import {
+  worktreeDeTarea, correrComandos, descartarCambios, cambiosPropios, adquirirLock, liberarLock,
+} from '../lib/worktree-tarea.mjs';
 import { huellaArchivos, releerHuellaArchivos, compararArchivos } from '../lib/integridad.mjs';
 
 export const AYUDA = [
@@ -35,8 +39,11 @@ export const AYUDA = [
   "  orq validar <tarea> -- 'npm test && npm run lint'",
   '  orq validar <tarea> --timeout 10 -- npm run e2e',
   '',
-  'No commitea: lo que deje sin ignorar en git se descarta.',
-  'Códigos de salida: 0 todo OK · 1 algo falló · 2 uso · 5 integridad · 130/143 interrumpido',
+  'Corre sobre el último commit de la rama y no commitea: al terminar descarta lo que los comandos dejen',
+  'sin ignorar en git. Si el worktree ya tiene cambios sin commit, no corre (los borraría): commitéalos',
+  'antes con orq aceptar <tarea> si el usuario los aprobó.',
+  'Los comandos reciben ORQ_PUERTO_BASE y ORQ_PUERTO_FIN: el bloque de puertos de la tarea.',
+  'Códigos de salida: 0 todo OK · 1 algo falló · 2 uso o cambios sin commit · 5 integridad · 130/143 interrumpido',
   '',
 ].join('\n');
 
@@ -84,11 +91,33 @@ export async function ejecutar(argv) {
   if (pedido) comandos = [pedido.length === 1 ? pedido[0] : pedido.map(citar).join(' ')];
   if (!comandos.length) throw new ErrorOrquestador(`El repo no declara comandos validar en ${ARCHIVO_REPO}: pásalo después de --.`);
 
+  // Sin una delegación corriendo en paralelo sobre el mismo worktree.
+  const lock = adquirirLock(logs, previa.tarea);
   const rutaLog = path.join(logs.salidas, `${nuevoId('validar')}.log`);
-  const timeoutMs = (timeoutMin ?? registro.command_code?.timeout_min ?? 30) * 60 * 1000;
-  const antes = huellaArchivos(raiz, wt.ruta);
-  const resultados = await correrComandos(registro, comandos, { wt, raiz, rutaLog, timeoutMs });
-  const restos = descartarCambios(wt);
+  let resultados;
+  let restos;
+  let antes;
+  try {
+    // Al terminar se descarta todo lo que no esté commiteado: si ya había cambios, se perderían.
+    const pendientes = cambiosPropios(wt);
+    if (pendientes.length) {
+      const lista = pendientes.map((c) => c.ruta);
+      throw new ErrorOrquestador(
+        `El worktree de la tarea ${previa.tarea} tiene ${lista.length} cambio(s) sin commit: ` +
+          `${lista.length > 8 ? `${lista.slice(0, 8).join(', ')} y ${lista.length - 8} más` : lista.join(', ')}.\n` +
+          'orq validar deja el worktree como en el último commit al terminar, así que los borraría; no se ejecutó nada.\n' +
+          `Si son el trabajo de un intento que terminó sin commit (p. ej. código 5) y el usuario confirmó que es un falso positivo: orq aceptar ${previa.tarea}.\n` +
+          `Si no los quieres, descártalos tú en ${wt.ruta}.`,
+      );
+    }
+
+    const timeoutMs = (timeoutMin ?? registro.command_code?.timeout_min ?? 30) * 60 * 1000;
+    antes = huellaArchivos(raiz, wt.ruta);
+    resultados = await correrComandos(registro, comandos, { wt, raiz, rutaLog, timeoutMs });
+    restos = descartarCambios(wt);
+  } finally {
+    liberarLock(lock);
+  }
   const { criticas, alertas } = compararArchivos(antes, releerHuellaArchivos(antes), {
     sandboxActivo: Boolean(resultados[0]?.sandbox),
   });

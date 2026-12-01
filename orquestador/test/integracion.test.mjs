@@ -215,8 +215,14 @@ test('integridad: si se toca la configuración de git no se commitea y sale con 
   assert.match(r.salida, /⚠ INTEGRIDAD/);
   const [ev] = delegaciones(ctx);
   assert.match(ev.criticas.join(' '), /configuración de git/);
-  assert.deepEqual(ev.archivos, []);
+  assert.match(ev.criticas.join(' '), /claves: \+alias\.x/, 'nombra la clave que cambió');
   assert.equal(git(ctx, 'rev-parse', ev.rama).trim(), git(ctx, 'rev-parse', 'main').trim(), 'la rama no recibió commits');
+  // Lo que quedó sin commit se lista sin git, y el resumen no manda a un git diff vacío.
+  assert.equal(ev.archivos.length, 1);
+  assert.match(ev.archivos[0], /^docs\/cambio-/);
+  assert.equal(ev.sin_commit, true);
+  assert.match(r.salida, /archivos sin commit en este intento \(1/);
+  assert.match(r.salida, /orq aceptar /);
 });
 
 test('integridad: cambio de rama en el worktree, commits propios y escrituras en el checkout principal', () => {

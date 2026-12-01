@@ -16,10 +16,13 @@ const GIT_SEGURO = [
   '-c', 'commit.gpgsign=false',
 ];
 
-export function git(args, cwd, { permitirFallo = false, crudo = false } = {}) {
+export function git(args, cwd, { permitirFallo = false, crudo = false, entrada, env } = {}) {
   try {
     const salida = execFileSync('git', [...GIT_SEGURO, ...args], {
-      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024,
+      cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+      stdio: [entrada === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      ...(entrada === undefined ? {} : { input: entrada }),
+      ...(env ? { env: { ...process.env, ...env } } : {}),
     });
     return crudo ? salida : salida.trim();
   } catch (e) {

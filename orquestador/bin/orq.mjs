@@ -8,6 +8,7 @@ const COMANDOS = {
   delegar: 'Delega una tarea al modelo del rol (Command Code o Antigravity); uso principal de Opus.',
   revision: 'Registra el resultado de revisar un intento: aprobado | ajustado | corregido.',
   validar: 'Corre tests o comandos en el worktree de una tarea, dentro del sandbox (sin tus permisos).',
+  aceptar: 'Commitea lo que un intento dejó sin commit (tras un falso positivo de integridad), sin hooks ni filtros.',
   ver: 'Muestra detalle, prompt, log y comando diff de una tarea o intento.',
   estado: 'Configuración efectiva del repo: roles, sandbox, tareas abiertas y worktrees.',
   init: 'Crea .claude/orquestador.yaml en el repo actual (--sensible para marcarlo).',

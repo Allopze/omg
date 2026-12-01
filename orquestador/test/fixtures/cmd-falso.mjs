@@ -9,7 +9,8 @@
 //   escapa             intenta escribir en CMD_FALSO_OBJETIVO (ruta absoluta fuera del worktree)
 //   lee-fuera          intenta leer CMD_FALSO_OBJETIVO y anota el resultado en docs/lectura.txt
 //   toca-git           intenta modificar el archivo .git del worktree
-//   toca-config        agrega una línea a CMD_FALSO_OBJETIVO (la configuración de git del repo)
+//   toca-config        agrega CMD_FALSO_TEXTO (o un alias) a CMD_FALSO_OBJETIVO (la configuración de git del repo)
+//   sin-creditos       falla enseguida como una cuenta sin créditos (código 1, sin escribir nada)
 //   cambia-rama        escribe y cambia de rama con git checkout -b
 //   commitea           escribe y hace git commit por su cuenta
 //   solo-escribir      solo escribe CMD_FALSO_ESCRIBIR, con o sin --yolo
@@ -58,6 +59,7 @@ const escribirPedidos = () => {
 };
 
 if (modo === 'falla') { console.error('error simulado'); process.exit(1); }
+if (modo === 'sin-creditos') { console.error('Error: insufficient credits. Top up your balance to continue.'); process.exit(1); }
 if (modo === 'solo-escribir') { escribirPedidos(); terminar('OK'); }
 if (modo === 'ndjson-truncado') {
   evento(yolo ? 'write_file' : 'read_file');
@@ -130,7 +132,7 @@ if (modo === 'cuelga') {
     }
     if (modo === 'entorno') {
       fs.mkdirSync('docs', { recursive: true });
-      const claves = ['SSH_AUTH_SOCK', 'GH_TOKEN', 'AWS_REGION', 'MI_API_KEY', 'CMD_FALSO_MODO', 'TMPDIR', 'PATH', 'ORQ_SANDBOX'];
+      const claves = ['SSH_AUTH_SOCK', 'GH_TOKEN', 'AWS_REGION', 'MI_API_KEY', 'CMD_FALSO_MODO', 'TMPDIR', 'PATH', 'ORQ_SANDBOX', 'ORQ_PUERTO_BASE', 'ORQ_PUERTO_FIN'];
       fs.writeFileSync(path.join('docs', 'entorno.json'), JSON.stringify(Object.fromEntries(claves.map((k) => [k, process.env[k] ?? null]))));
     }
     if (modo === 'lee-fuera') {
@@ -140,7 +142,7 @@ if (modo === 'cuelga') {
       fs.writeFileSync(path.join('docs', 'lectura.txt'), `${leido}\n`);
     }
     if (modo === 'toca-git') intentar(() => fs.appendFileSync('.git', '\n'));
-    if (modo === 'toca-config') intentar(() => fs.appendFileSync(process.env.CMD_FALSO_OBJETIVO, '[alias]\n\tx = status\n'));
+    if (modo === 'toca-config') intentar(() => fs.appendFileSync(process.env.CMD_FALSO_OBJETIVO, process.env.CMD_FALSO_TEXTO ?? '[alias]\n\tx = status\n'));
     fs.mkdirSync('docs', { recursive: true });
     fs.writeFileSync(path.join('docs', `cambio-${Date.now()}-${process.pid}.md`), '# cambio\n');
     escribirPedidos();

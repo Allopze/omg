@@ -55,7 +55,8 @@ export function calcularScorecard(eventos, registro, { desde, repo, raiz } = {})
   const desdeIso = desdeComoIso(desde);
   const enRepo = (e) => (!repo || e.repo === repo) && (!raiz || e.raiz === raiz);
   const enRango = (e) => enRepo(e) && typeof e.fecha === 'string' && (!desdeIso || e.fecha >= desdeIso);
-  const delegaciones = lista.filter((e) => e.tipo === 'delegacion' && enRango(e));
+  // Las fallas de infraestructura (sin créditos, cuota, autenticación) no dicen nada del modelo: no se miden.
+  const delegaciones = lista.filter((e) => e.tipo === 'delegacion' && enRango(e) && !e.falla_infra);
   const escalamientos = lista.filter((e) => e.tipo === 'escalamiento' && enRango(e));
   const revision = mapaRevisiones(lista);
 

@@ -173,7 +173,9 @@ export async function ejecutar(argv) {
       const tok = tokensTotales(d.uso);
       const val = d.validacion ? (d.validacion.ok ? '✔' : '✘') : '—';
       const rev = revisiones.get(d.id)?.resultado ?? 'sin revisar';
-      const exit = d.exit_code != null ? (d.interrumpida ? `${d.exit_code} (${d.interrumpida})` : String(d.exit_code)) : '—';
+      let exit = d.exit_code != null ? (d.interrumpida ? `${d.exit_code} (${d.interrumpida})` : String(d.exit_code)) : '—';
+      if (d.falla_infra) exit += ` (${d.falla_infra.tipo}, no cuenta)`;
+      else if (d.sin_commit) exit += ' (sin commit)';
       return [
         `${d.intento ?? idx + 1}${marca}`,
         d.id,
@@ -203,7 +205,8 @@ export async function ejecutar(argv) {
 
   if (intentoObjetivo.archivos?.length || intentoObjetivo.archivos_acumulados?.length) {
     const lista = intentoObjetivo.archivos_acumulados?.length ? intentoObjetivo.archivos_acumulados : intentoObjetivo.archivos;
-    out.push(`  archivos (${lista.length}): ${lista.join(', ')}`);
+    const sinCommit = intentoObjetivo.sin_commit && !intentoObjetivo.archivos_acumulados?.length;
+    out.push(`  archivos${sinCommit ? ' sin commit' : ''} (${lista.length}): ${lista.join(', ')}`);
   }
 
   const avisos = [];

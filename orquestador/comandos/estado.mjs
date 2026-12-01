@@ -14,6 +14,24 @@ import { raizRepo, leerJsonl, binDisponible } from '../lib/util.mjs';
 import { worktreesDelegacion } from '../lib/worktrees.mjs';
 import { configSandbox, sandboxDisponible, sandboxActivo } from '../lib/sandbox.mjs';
 import { mapaRevisiones, resumirTareas, esAprobado } from '../lib/tareas.mjs';
+import { ETIQUETA_FALLA } from '../lib/infra.mjs';
+
+const hace = (fecha) => {
+  const min = Math.max(0, Math.round((Date.now() - Date.parse(fecha)) / 60000));
+  if (min < 60) return `hace ${min} min`;
+  if (min < 48 * 60) return `hace ${Math.round(min / 60)} h`;
+  return `hace ${Math.round(min / 1440)} días`;
+};
+
+/**
+ * Última falla de infraestructura de un ejecutor (en cualquier repo: la cuenta es la misma), si su última
+ * delegación falló así. Que el CLI esté instalado no dice si la cuenta tiene créditos.
+ */
+function ultimaFallaInfra(eventos, ejecutor) {
+  const ultima = eventos.filter((e) => e?.tipo === 'delegacion' && (e.ejecutor ?? 'command_code') === ejecutor).at(-1);
+  if (!ultima?.falla_infra) return null;
+  return { ...ultima.falla_infra, fecha: ultima.fecha, modelo: ultima.modelo };
+}
 
 export const AYUDA = [
   'Uso: orq estado [--resumen] [--json]',
@@ -90,6 +108,8 @@ export async function ejecutar(argv = []) {
   );
   const abiertasLecturaAll = todasTareas.filter((t) => t.estado === 'abierta' && !t.ultima?.worktree);
   const revision = mapaRevisiones(eventos);
+  // Intentos que quedaron sin commit y después se commitearon con orq aceptar.
+  const aceptados = new Set(eventos.filter((e) => e?.tipo === 'aceptacion').map((e) => e.intento_id));
   const recientes = eventos.filter((e) => e?.tipo === 'delegacion' && e.raiz === raiz).slice(-5);
 
   const cc = registro.command_code ?? {};
@@ -103,6 +123,14 @@ export async function ejecutar(argv = []) {
 
   if (!repo.desactivado) {
     for (const ej of ejecutoresEnUso(registro)) {
+      const falla = ultimaFallaInfra(eventos, ej.nombre);
+      if (falla) {
+        avisosEstado.push(
+          `${ej.etiqueta}: la última delegación falló por ${ETIQUETA_FALLA[falla.tipo] ?? falla.tipo} ` +
+            `(${falla.alcance === 'modelo' ? `${falla.modelo}, ` : ''}${hace(falla.fecha)}): ${falla.detalle}. ` +
+            'orq ya pasa por su cuenta al siguiente modelo permitido; para comprobar la cuenta: orq verificar --cuentas.',
+        );
+      }
       const bin = ej.bin(registro);
       const instalado = binDisponible(bin);
       const requerido = ejecutorRequerido(registro, ej);
@@ -148,6 +176,7 @@ export async function ejecutar(argv = []) {
     }
   }
 
+  for (const info of infoEjecutores) info.ultima_falla_infra = ultimaFallaInfra(eventos, info.nombre);
   const ajustados = Object.keys(ajustes?.datos?.roles ?? {});
 
   if (values.json) {
@@ -228,6 +257,7 @@ export async function ejecutar(argv = []) {
         intento: d.intento,
         revision: revision.get(d.id) ?? null,
         validacion_ok: d.validacion ? d.validacion.ok : null,
+        falla_infra: d.falla_infra ?? null,
         alertas: d.alertas ?? [],
         criticas: d.criticas ?? [],
       })),
@@ -337,9 +367,13 @@ export async function ejecutar(argv = []) {
     out.push('', 'Tareas abiertas en este repo:');
     for (const t of abiertasEscritura) {
       const max = registro.roles[t.rol]?.max_intentos ?? '?';
+      const infra = t.fallas_infra ? ` (+${t.fallas_infra} falla(s) de infraestructura, no cuentan)` : '';
+      const accion = t.ultima?.sin_commit && !aceptados.has(t.ultima.id)
+        ? `orq aceptar ${t.tarea} si el usuario lo aprueba`
+        : `orq delegar ${t.rol} --continuar ${t.tarea}`;
       out.push(
-        `  ${t.tarea}  ${t.rol}${t.fase ? ` · ${t.fase}` : ''} · intento ${t.intentos}/${max} · ${t.ultima_revision ?? 'sin revisar'}` +
-          `  → orq delegar ${t.rol} --continuar ${t.tarea}`,
+        `  ${t.tarea}  ${t.rol}${t.fase ? ` · ${t.fase}` : ''} · intento ${t.intentos}/${max}${infra} · ${t.ultima_revision ?? 'sin revisar'}` +
+          `  → ${accion}`,
       );
     }
   }
@@ -363,6 +397,8 @@ export async function ejecutar(argv = []) {
     out.push('', 'Últimas delegaciones en este repo:');
     for (const d of recientes) {
       const extras = [
+        d.falla_infra ? `falla de infraestructura (${ETIQUETA_FALLA[d.falla_infra.tipo] ?? d.falla_infra.tipo}), no cuenta` : null,
+        d.sin_commit ? (aceptados.has(d.id) ? 'quedó sin commit, aceptado después' : 'quedó sin commit (orq aceptar)') : null,
         d.validacion ? `validar ${d.validacion.ok ? '✔' : '✘'}` : null,
         d.alertas?.length ? `${d.alertas.length} alerta(s)` : null,
         d.criticas?.length ? `${d.criticas.length} crítica(s)` : null,

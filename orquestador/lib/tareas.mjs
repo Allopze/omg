@@ -43,7 +43,9 @@ export function buscarTarea(eventos, raiz, valor) {
   if (!d) return null;
   const tarea = tareaDe(d);
   const intentos = delegaciones.filter((e) => tareaDe(e) === tarea).sort((a, b) => a.fecha.localeCompare(b.fecha));
-  return { tarea, rol: d.rol, intentos, primera: intentos[0], ultima: intentos.at(-1) };
+  // `intentos` trae todas las delegaciones; `validos`, las que cuentan (sin fallas de infraestructura).
+  const validos = intentos.filter((e) => !e.falla_infra);
+  return { tarea, rol: d.rol, intentos, validos, primera: intentos[0], ultima: intentos.at(-1) };
 }
 
 /**
@@ -65,7 +67,9 @@ export function resumirTareas(eventos) {
       });
     }
     const t = tareas.get(id);
-    t.intentos++;
+    // Una falla de infraestructura (sin créditos, cuota, autenticación) no cuenta como intento.
+    if (d.falla_infra) t.fallas_infra = (t.fallas_infra ?? 0) + 1;
+    else t.intentos++;
     t.ultima = d;
     const rev = revision.get(d.id) ?? null;
     t.ultima_revision = rev;

@@ -31,8 +31,11 @@ import {
 import { huellaArchivos, releerHuellaArchivos, huellaGit, compararArchivos, compararGit } from '../lib/integridad.mjs';
 import {
   guardarMeta, borrarMeta, adquirirLock, liberarLock, worktreeDeTarea, crearWorktree, tmpPrivado,
-  correrComandos, descartarCambios, reposAnidados, gitlinksNuevos,
+  correrComandos, descartarCambios, reposAnidados, gitlinksNuevos, asignarPuertos, variablesPuertos,
 } from '../lib/worktree-tarea.mjs';
+import { instantaneaArbol, diferenciaInstantaneas } from '../lib/instantanea.mjs';
+import { detectarFallaInfra, siguienteModelo, exclusionesDeTarea, ETIQUETA_FALLA } from '../lib/infra.mjs';
+import { lineaBaseEjecutable, gitdirDeWorktree } from '../lib/config-git.mjs';
 
 export const AYUDA = [
   'Uso: orq delegar <rol> [opciones] <<\'PROMPT\' ... PROMPT',
@@ -113,7 +116,11 @@ function mensajeEscalar({ res, previa, wtPrevio }) {
     (wtPrevio ? `Pasa al subagente el worktree ${wtPrevio.ruta} (rama ${wtPrevio.rama}) para que continúe ahí.\n` : '');
 }
 
-export async function ejecutar(argv) {
+/**
+ * `interno` solo lo usa orq al repetir una delegación que falló por infraestructura: el prompt ya leído y los
+ * ejecutores o modelos que fallaron en esta cadena.
+ */
+export async function ejecutar(argv, interno = {}) {
   const opciones = leerOpciones(argv);
   if (opciones.ayuda) {
     process.stdout.write(AYUDA);
@@ -153,10 +160,19 @@ export async function ejecutar(argv) {
       );
     }
   }
-  const intento = previa ? previa.intentos.length + 1 : 1;
+  // Las fallas de infraestructura (sin créditos, cuota, autenticación) no cuentan como intento.
+  const intento = previa ? previa.validos.length + 1 : 1;
   const fase = opciones.fase ?? previa?.primera.fase ?? null;
 
   let modeloSolicitado = opciones.modelo;
+  if (!modeloSolicitado && previa?.ultima?.falla_infra && registro.roles?.[rol]) {
+    // El intento anterior falló por infraestructura: se sigue con el siguiente modelo permitido que no falló.
+    const otro = siguienteModelo(registro, rol, { actual: previa.ultima.modelo, ...exclusionesDeTarea(previa.intentos) });
+    if (otro) {
+      modeloSolicitado = otro;
+      avisos.push(`El intento anterior falló por ${ETIQUETA_FALLA[previa.ultima.falla_infra.tipo] ?? 'infraestructura'} con "${previa.ultima.modelo}"; se continúa con ${otro}.`);
+    }
+  }
   if (!modeloSolicitado && previa?.ultima?.modelo && registro.roles?.[rol]) {
     const previo = previa.ultima.modelo;
     const r = registro.roles[rol];
@@ -208,8 +224,10 @@ export async function ejecutar(argv) {
     }
   }
 
-  let promptUsuario;
-  if (opciones['prompt-archivo'] !== undefined) {
+  let promptUsuario = interno.prompt;
+  if (promptUsuario !== undefined) {
+    // repetición interna tras una falla de infraestructura: el prompt ya se leyó
+  } else if (opciones['prompt-archivo'] !== undefined) {
     if (!opciones['prompt-archivo']) {
       throw new ErrorOrquestador('Indica la ruta del archivo en --prompt-archivo.', SALIDA.ERROR_USO);
     }
@@ -239,7 +257,8 @@ export async function ejecutar(argv) {
     if (salidaJsonEfectiva(registro, ej, bin).activo) res.salida_json = true;
   }
   const args = ej.args(res, skillsAbs, { sandbox: sandboxActivo(registro) });
-  const entrada = construirPrompt(res, promptUsuario);
+  // Se vuelve a construir con el bloque de puertos de la tarea cuando el worktree ya existe.
+  let entrada = construirPrompt(res, promptUsuario, { puertoBase: wtPrevio?.puertoBase ?? null });
   const rutaWt = res.yolo ? (wtPrevio?.ruta ?? path.join(dirWorktrees(registro, raiz), id)) : null;
   const cwd = rutaWt ?? raiz;
 
@@ -285,6 +304,12 @@ export async function ejecutar(argv) {
   let interrumpidaValidar = null;
   let rutaSalida = null;
   let rutaPrompt = null;
+  let fallaInfra = null;
+  let commitHecho = false;
+  let sinCommit = false;
+  let fotoAntes = null;
+  let siguiente = null;
+  let codigoFinal = null;
 
   try {
     if (res.yolo) {
@@ -296,6 +321,7 @@ export async function ejecutar(argv) {
         if (wt.avisos?.length) avisos.push(...wt.avisos);
         lock = adquirirLock(logs, tarea);
         guardarMeta(logs, tarea, wt, raiz);
+        await asignarPuertos(logs, tarea, wt, raiz);
         if (ajustesRepo.preparar.length) {
           const rutaLog = path.join(logs.salidas, `${id}.preparar.log`);
           let preparacion;
@@ -343,7 +369,14 @@ export async function ejecutar(argv) {
             }
           }
         }
+        // Línea base de lo que ejecuta programas en la configuración de git del repo: `orq aceptar` la compara
+        // antes de commitear un intento que terminó sin commit.
+        wt.configEjecutable = lineaBaseEjecutable(path.resolve(raiz, git(['rev-parse', '--git-common-dir'], raiz)), gitdirDeWorktree(wt.ruta));
+        guardarMeta(logs, tarea, wt, raiz);
       }
+      // Bloque de puertos propio de la tarea (ORQ_PUERTO_BASE), también para tareas anteriores a esta versión.
+      if (!Number.isInteger(wt.puertoBase)) await asignarPuertos(logs, tarea, wt, raiz);
+      entrada = construirPrompt(res, promptUsuario, { puertoBase: wt.puertoBase });
     }
 
     // Desde aquí el worktree existe: pase lo que pase (error de orq, de git o una señal), la delegación queda
@@ -376,6 +409,7 @@ export async function ejecutar(argv) {
         prompt: rutaPrompt, prompt_chars: entrada.length,
         exit_code: codigoSalida(), codigo_ejecutor: ejecucion.codigo, interrumpida,
         duracion_ms: ejecucion.duracion_ms, salida: rutaSalida,
+        falla_infra: fallaInfra, puerto_base: wt?.puertoBase ?? null, ...(sinCommit ? { sin_commit: true } : {}),
       });
     };
 
@@ -400,6 +434,8 @@ export async function ejecutar(argv) {
 
       const archivosAntes = huellaArchivos(raiz, wt?.ruta);
       const gitAntes = huellaGit(raiz, wt?.ruta);
+      // Sin git: para listar lo que cambió si al final no se puede commitear.
+      if (wt) fotoAntes = instantaneaArbol(wt.ruta);
 
       let herramientasActivas = 0;
       let ultimaHerramienta = null;
@@ -424,13 +460,18 @@ export async function ejecutar(argv) {
       }
 
       let stderrCola = '';
+      let stdoutCola = '';
       ejecucion = await ejecutarProceso(envuelto.bin, envuelto.args, {
         cwd,
         entrada: ej.entrada(entrada),
-        env: entornoSandbox({ ...entornoSinSecretos(ej.entorno), TMPDIR: tmp }, envuelto.sandbox),
+        env: entornoSandbox({ ...entornoSinSecretos(ej.entorno), TMPDIR: tmp, ...variablesPuertos(wt?.puertoBase) }, envuelto.sandbox),
         rutaSalida,
         timeoutMs,
-        alStdout: (d) => (lector ? lector.agregar(d) : process.stdout.write(d)),
+        alStdout: (d) => {
+          if (lector) return lector.agregar(d);
+          stdoutCola = (stdoutCola + d.toString()).slice(-4000);
+          return process.stdout.write(d);
+        },
         alStderr: (d) => { process.stderr.write(d); stderrCola = (stderrCola + d.toString()).slice(-4000); },
         alInterrumpir: () => {
           clearInterval(temporizadorProgreso);
@@ -467,6 +508,16 @@ export async function ejecutar(argv) {
           : `terminó sin respuesta${motivo ? `: ${motivo}` : '.'}`;
         alertas.push(`${ej.etiqueta} ${detalle}`);
       }
+      // Sin créditos, cuota o autenticación: no es culpa del modelo ni del prompt, así que no cuenta como intento.
+      if (!ejecucion.timeout && !interrumpida && (ejecucion.codigo !== 0 || json?.error || sinRespuesta)) {
+        fallaInfra = detectarFallaInfra({
+          ejecutor: ej.nombre,
+          codigo: ejecucion.codigo,
+          error: json?.error ?? null,
+          stderr: stderrCola,
+          stdout: lector ? (json?.stdoutCola ?? []).join('\n') : ultimasLineas(stdoutCola, 5).join('\n'),
+        });
+      }
 
       // Integridad. Primero solo archivos: si cambió la configuración de git, no se vuelve a ejecutar git.
       const sbActivo = envuelto.sandbox !== null;
@@ -489,6 +540,7 @@ export async function ejecutar(argv) {
           }
           const headAntes = gitAntes.worktree.head;
           commitear(wt, res, id, anidados);
+          commitHecho = true;
           const submodulos = gitlinksNuevos(wt.ruta, headAntes, 'HEAD');
           if (submodulos.length) criticas.push(`La rama agrega submódulos (${resumirLista(submodulos)}): revísalos antes de cualquier operación de git.`);
           archivos = archivosDelDiff([headAntes, 'HEAD'], wt.ruta);
@@ -538,6 +590,14 @@ export async function ejecutar(argv) {
       alertas.push(`orq falló a mitad de la delegación: ${e.message}`);
     } finally {
       clearInterval(temporizadorProgreso);
+      // No hubo commit (configuración de git cambiada, rama cambiada, interrupción o error de orq): los archivos
+      // del intento se listan comparando el sistema de archivos, sin volver a ejecutar git.
+      if (wt && fotoAntes && !commitHecho) {
+        try {
+          archivos = diferenciaInstantaneas(fotoAntes, instantaneaArbol(wt.ruta), { excluir: wt.excluir });
+          sinCommit = archivos.length > 0;
+        } catch { /* sin listado */ }
+      }
       registrar();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -560,8 +620,14 @@ export async function ejecutar(argv) {
     }
     if (wt) {
       lineas.push(`worktree: ${wt.ruta} (rama ${wt.rama})`);
-      lineas.push(`archivos en este intento (${archivos.length}): ${archivos.join(', ') || '—'}`);
-      lineas.push(`revisar: git diff ${wt.base.slice(0, 12)}...${wt.rama}`);
+      if (sinCommit) {
+        // git diff base...rama no muestra nada de este intento: los cambios están solo en el worktree.
+        lineas.push(`archivos sin commit en este intento (${archivos.length}, según el sistema de archivos): ${archivos.join(', ')}`);
+        lineas.push(`revisar: los cambios no están en la rama (git diff ${wt.base.slice(0, 12)}...${wt.rama} no los muestra); míralos en ${wt.ruta}`);
+      } else {
+        lineas.push(`archivos en este intento (${archivos.length}): ${archivos.join(', ') || '—'}`);
+        lineas.push(`revisar: git diff ${wt.base.slice(0, 12)}...${wt.rama}`);
+      }
     }
     if (json?.uso) {
       const u = json.uso;
@@ -593,21 +659,64 @@ export async function ejecutar(argv) {
     if (criticas.length) {
       lineas.push(`⚠ INTEGRIDAD: detente y avisa al usuario; no integres, no reintentes y no escales.\n  - ${criticas.join('\n  - ')}`);
     }
+
+    // Falla de infraestructura sin cambios: no cuenta como intento y se repite con el siguiente modelo permitido.
+    const excluirEjecutores = [...(interno.excluirEjecutores ?? [])];
+    const excluirModelos = [...(interno.excluirModelos ?? [])];
+    if (fallaInfra) {
+      if (fallaInfra.alcance === 'ejecutor') excluirEjecutores.push(ej.nombre);
+      else excluirModelos.push(res.modelo);
+      const profundidad = interno.profundidad ?? 0;
+      if (!criticas.length && !archivos.length && !interrumpida && !errorInterno
+        && profundidad < (registro.roles[res.rol]?.permitidos.length ?? 0)) {
+        siguiente = siguienteModelo(registro, res.rol, { actual: res.modelo, excluirEjecutores, excluirModelos });
+      }
+      const motivo = `${ej.etiqueta} falló por ${ETIQUETA_FALLA[fallaInfra.tipo]} (${fallaInfra.detalle})`;
+      if (siguiente) {
+        lineas.push(`infraestructura: ${motivo}. No cuenta como intento; orq lo repite ahora con ${siguiente}.`);
+      } else if (archivos.length || criticas.length) {
+        lineas.push(`infraestructura: ${motivo}. No cuenta como intento; revisa lo que alcanzó a hacer antes de seguir.`);
+      } else {
+        lineas.push(
+          `infraestructura: ${motivo}. No cuenta como intento, y no queda otro modelo permitido de "${res.rol}" disponible. ` +
+            `Revisa la cuenta de ${ej.etiqueta} o pasa la tarea al subagente nativo (${res.escala_a.map((d) => subagenteNativo(d, res.yolo)).join(', ')}).`,
+        );
+      }
+    }
+
     lineas.push(`prompt enviado: ${rutaPrompt}`);
     lineas.push(`log: ${rutaSalida}`);
-    lineas.push(`registrar revisión: orq revision ${id} aprobado|ajustado|corregido [--nota "..."]`);
-    if (wt) lineas.push(`probar en el sandbox: orq validar ${tarea} [-- comando]`);
-    if (res.intento < res.max_intentos) {
+    if (!fallaInfra) lineas.push(`registrar revisión: orq revision ${id} aprobado|ajustado|corregido [--nota "..."]`);
+    if (wt && sinCommit) {
+      lineas.push(
+        'orq validar no corre con cambios sin commit (los descartaría). Si el usuario confirma que la alerta es un falso positivo: ' +
+          `orq aceptar ${tarea} (vuelve a revisar la configuración de git y commitea sin hooks ni filtros).`,
+      );
+    } else if (wt) lineas.push(`probar en el sandbox: orq validar ${tarea} [-- comando]`);
+    if (siguiente) {
+      // nada más: la repetición imprime su propio resumen
+    } else if (fallaInfra || res.intento < res.max_intentos) {
       lineas.push(`reintento: orq delegar ${res.rol} --continuar ${tarea} <<'PROMPT' ... PROMPT`);
     } else {
       lineas.push(`último intento delegado; si no se aprueba, orq delegar ${res.rol} --continuar ${tarea} indica a qué escalar.`);
     }
     process.stdout.write(`${lineas.join('\n')}\n`);
-    if (criticas.length) return SALIDA.INTEGRIDAD;
-    if (interrumpida) return interrumpida === 'SIGINT' ? 130 : 143;
-    if (interrumpidaValidar) return interrumpidaValidar === 'SIGINT' ? 130 : 143;
-    return codigoSalida();
+    if (criticas.length) codigoFinal = SALIDA.INTEGRIDAD;
+    else if (interrumpida) codigoFinal = interrumpida === 'SIGINT' ? 130 : 143;
+    else if (interrumpidaValidar) codigoFinal = interrumpidaValidar === 'SIGINT' ? 130 : 143;
+    else codigoFinal = codigoSalida();
+    if (siguiente) {
+      interno = {
+        prompt: promptUsuario, excluirEjecutores, excluirModelos, profundidad: (interno.profundidad ?? 0) + 1,
+      };
+    }
   } finally {
     liberarLock(lock);
   }
+
+  if (siguiente) {
+    process.stderr.write(`· [${tarea}] ${res.modelo} no pudo correr (${ETIQUETA_FALLA[fallaInfra.tipo]}); se repite con ${siguiente}.\n`);
+    return ejecutar([res.rol, '--continuar', tarea, '--modelo', siguiente, ...(fase ? ['--fase', fase] : [])], interno);
+  }
+  return codigoFinal;
 }

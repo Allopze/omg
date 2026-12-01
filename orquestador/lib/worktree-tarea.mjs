@@ -3,6 +3,7 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { ErrorOrquestador } from './registro.mjs';
 import { git, rutasConCambios, excluirWorktrees, ultimasLineas } from './util.mjs';
@@ -49,14 +50,14 @@ export function adquirirLock(logs, tarea) {
       }
       if (pidVivo(pid)) {
         throw new ErrorOrquestador(
-          `Ya hay una delegación en curso para la tarea ${tarea} (PID ${pid}). Espera a que termine antes de usar --continuar.`,
+          `Ya hay una delegación en curso para la tarea ${tarea} (PID ${pid}), o un orq validar/aceptar sobre ella. Espera a que termine.`,
         );
       }
       if (!existente) {
         try {
           if (Date.now() - fs.statSync(ruta).mtimeMs < 1000) {
             throw new ErrorOrquestador(
-              `Ya hay una delegación en curso para la tarea ${tarea}. Espera a que termine antes de usar --continuar.`,
+              `Ya hay una delegación en curso para la tarea ${tarea}, o un orq validar/aceptar sobre ella. Espera a que termine.`,
             );
           }
         } catch (err) {
@@ -95,7 +96,10 @@ export function guardarMeta(logs, tarea, wt, raiz) {
   const ruta = rutaMeta(logs, tarea);
   const tmp = `${ruta}.tmp-${process.pid}`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ rama: wt.rama, base: wt.base, raiz, ruta: wt.ruta, excluir: wt.excluir }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({
+      rama: wt.rama, base: wt.base, raiz, ruta: wt.ruta, excluir: wt.excluir,
+      puerto_base: wt.puertoBase ?? null, config_ejecutable: wt.configEjecutable ?? null,
+    }, null, 2));
     fs.renameSync(tmp, ruta);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
@@ -122,7 +126,10 @@ export function worktreeDeTarea(raiz, logs, previa) {
   }
   const meta = leerMeta(logs, previa.tarea) ?? {};
   const base = meta.base ?? previa.primera?.base ?? git(['merge-base', 'HEAD', w.rama], raiz);
-  return { ruta: w.ruta, rama: w.rama, base, excluir: meta.excluir ?? [] };
+  return {
+    ruta: w.ruta, rama: w.rama, base, excluir: meta.excluir ?? [],
+    puertoBase: meta.puerto_base ?? null, configEjecutable: meta.config_ejecutable ?? null,
+  };
 }
 
 export function crearWorktree(registro, raiz, ruta, id) {
@@ -175,7 +182,7 @@ export async function correrComandos(registro, comandos, { wt, raiz, rutaLog, ti
       const base = confiable ? process.env : entornoSinSecretos();
       const r = await ejecutarProceso(envuelto.bin, envuelto.args, {
         cwd: wt.ruta,
-        env: entornoSandbox({ ...base, TMPDIR: tmp, ORQ_RAIZ: raiz, ORQ_WORKTREE: wt.ruta }, envuelto.sandbox),
+        env: entornoSandbox({ ...base, TMPDIR: tmp, ORQ_RAIZ: raiz, ORQ_WORKTREE: wt.ruta, ...variablesPuertos(wt.puertoBase) }, envuelto.sandbox),
         rutaSalida: rutaLog,
         timeoutMs,
         alStdout: capturar,
@@ -199,9 +206,14 @@ export async function correrComandos(registro, comandos, { wt, raiz, rutaLog, ti
   return resultados;
 }
 
+/** Cambios sin commit del worktree, sin contar lo que preparar dejó a propósito (wt.excluir). */
+export function cambiosPropios(wt) {
+  return rutasConCambios(wt.ruta).filter((c) => !(wt.excluir ?? []).includes(c.ruta));
+}
+
 /** Deja el worktree como en el último commit, salvo lo que preparar dejó a propósito (wt.excluir). */
 export function descartarCambios(wt) {
-  const cambios = rutasConCambios(wt.ruta).filter((c) => !(wt.excluir ?? []).includes(c.ruta));
+  const cambios = cambiosPropios(wt);
   const sinSeguimiento = cambios.filter((c) => c.estado === '??').map((c) => c.ruta);
   const agregados = cambios.filter((c) => c.estado[0] === 'A').map((c) => c.ruta);
   const versionados = cambios.filter((c) => c.estado !== '??' && c.estado[0] !== 'A').map((c) => c.ruta);
@@ -233,4 +245,67 @@ export function gitlinksNuevos(cwd, desde, hasta) {
   );
   const antes = gitlinks(desde);
   return [...gitlinks(hasta)].filter((l) => !antes.has(l)).map((l) => l.split('\t')[1]);
+}
+
+// Puertos por tarea: cada worktree de escritura recibe un bloque propio para que dos delegaciones en paralelo
+// (o una delegación y su orq validar) no levanten la app en el mismo puerto.
+export const PUERTOS_POR_TAREA = 10;
+const PUERTO_INICIAL = 20000;
+const BLOQUES = 1000;
+
+/** Variables de entorno con el bloque de puertos de la tarea (vacío si no tiene). */
+export function variablesPuertos(puertoBase) {
+  if (!Number.isInteger(puertoBase)) return {};
+  return { ORQ_PUERTO_BASE: String(puertoBase), ORQ_PUERTO_FIN: String(puertoBase + PUERTOS_POR_TAREA - 1) };
+}
+
+function puertoLibre(puerto) {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.unref();
+    s.once('error', () => resolve(false));
+    s.listen({ port: puerto, host: '127.0.0.1', exclusive: true }, () => s.close(() => resolve(true)));
+  });
+}
+
+const esperar = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Asigna a la tarea el primer bloque de PUERTOS_POR_TAREA puertos que no tenga otra tarea con worktree
+ * (según sus metadatos) y que esté libre ahora. La elección va bajo un lock para que dos `orq delegar`
+ * simultáneos no tomen el mismo bloque. Guarda el resultado en wt.puertoBase (y en los metadatos).
+ */
+export async function asignarPuertos(logs, tarea, wt, raiz) {
+  let lock = null;
+  for (let i = 0; !lock; i++) {
+    try {
+      lock = adquirirLock(logs, '_puertos');
+    } catch (e) {
+      if (i >= 50) throw e;
+      esperar(100);
+    }
+  }
+  try {
+    const ocupados = new Set();
+    for (const nombre of fs.existsSync(logs.worktreesMeta) ? fs.readdirSync(logs.worktreesMeta) : []) {
+      if (!nombre.endsWith('.json') || nombre === `${tarea}.json`) continue;
+      const m = (() => {
+        try { return JSON.parse(fs.readFileSync(path.join(logs.worktreesMeta, nombre), 'utf8')); } catch { return null; }
+      })();
+      if (Number.isInteger(m?.puerto_base) && m.ruta && fs.existsSync(m.ruta)) ocupados.add(m.puerto_base);
+    }
+    for (let b = 0; b < BLOQUES; b++) {
+      const base = PUERTO_INICIAL + b * PUERTOS_POR_TAREA;
+      if (ocupados.has(base)) continue;
+      let libres = true;
+      for (let p = base; p < base + PUERTOS_POR_TAREA && libres; p++) libres = await puertoLibre(p);
+      if (!libres) continue;
+      wt.puertoBase = base;
+      guardarMeta(logs, tarea, wt, raiz);
+      return base;
+    }
+    return null;
+  } finally {
+    liberarLock(lock);
+  }
 }

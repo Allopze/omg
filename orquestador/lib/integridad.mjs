@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { git, hashArchivo, hashDirectorio, hashArbol, rutasConCambios } from './util.mjs';
 import { dirConfigClaude, RUTA_REGISTRO, ARCHIVO_REPO, RAIZ_ORQ } from './config.mjs';
 import { rutaSettingsAgy } from './ejecutores/antigravity.mjs';
+import { leerConfigGit, diferenciaClaves } from './config-git.mjs';
 
 const corto = (p) => (p.startsWith(os.homedir()) ? `~${p.slice(os.homedir().length)}` : p);
 
@@ -38,7 +39,8 @@ function rutasProtegidas(raiz, wt) {
   const shim = enPath('orq');
   return [
     // Configuración de git: si cambia, orq no vuelve a ejecutar git.
-    ...[path.join(comun, 'config'), path.join(home, '.gitconfig'), path.join(home, '.config', 'git', 'config'),
+    { ruta: path.join(comun, 'config'), git: true, tipo: 'gitconfig', criticaEnSandbox: true },
+    ...[path.join(home, '.gitconfig'), path.join(home, '.config', 'git', 'config'),
       ...(wt ? [path.join(wt, '.git')] : [])].map((ruta) => ({ ruta, git: true, tipo: 'archivo', criticaEnSandbox: true })),
     { ruta: path.join(comun, 'hooks'), git: true, tipo: 'dir', criticaEnSandbox: true },
     { ruta: RUTA_REGISTRO, git: false, tipo: 'archivo', criticaEnSandbox: true },
@@ -66,12 +68,43 @@ function rutasProtegidas(raiz, wt) {
       path.join(gemini, 'skills'), path.join(gemini, 'config', 'skills'),
       ...['skills', 'agents', 'commands', 'plugins'].map((n) => path.join(claude, n)),
       ...['hooks', 'agents', 'commands', 'skills'].map((n) => path.join(cc, n)),
-    ].map((ruta) => ({ ruta, git: false, tipo: 'meta', criticaEnSandbox: false })),
+    ].map((ruta) => ({
+      ruta, git: false, tipo: 'meta', criticaEnSandbox: false,
+      // Claude Code sincroniza ~/.claude/skills/synced por su cuenta, también mientras corre una delegación.
+      // Dentro del sandbox no es escribible (todo ~/.claude está cerrado).
+      excluir: ruta === path.join(claude, 'skills') ? ['synced'] : [],
+    })),
     { ruta: RAIZ_ORQ, git: false, tipo: 'meta', criticaEnSandbox: true, excluir: ['logs', 'models.yaml', 'models.yaml.nuevo', 'models.yaml.anterior'] },
   ];
 }
 
+// Claves que VS Code escribe en .git/config al ver una rama nueva (también la del worktree de una
+// delegación). Git no las ejecuta, así que no cuentan como cambio de configuración.
+const CLAVE_VSCODE = /^\s*vscode-merge-base\s*=\s*\S+\s*$/;
+const SECCION_RAMA = /^\s*\[branch "[^"\n]*"\]\s*$/;
+
+/**
+ * Huella de .git/config sin las claves `branch.<rama>.vscode-merge-base` ni las secciones de rama que
+ * quedan vacías sin ellas. Cualquier otro cambio (filtros, textconv, hooksPath, alias) sigue contando.
+ */
+function hashGitConfig(ruta) {
+  let texto;
+  try {
+    texto = fs.readFileSync(ruta, 'utf8');
+  } catch {
+    return hashArchivo(ruta);
+  }
+  const lineas = texto.replace(/\r\n/g, '\n').split('\n').filter((l) => !CLAVE_VSCODE.test(l));
+  const limpias = lineas.filter((l, i) => {
+    if (!SECCION_RAMA.test(l)) return true;
+    const siguiente = lineas.slice(i + 1).find((x) => x.trim() !== '');
+    return siguiente !== undefined && !/^\s*\[/.test(siguiente);
+  });
+  return crypto.createHash('sha256').update(limpias.join('\n')).digest('hex');
+}
+
 function hashDe(e) {
+  if (e.tipo === 'gitconfig') return hashGitConfig(e.ruta);
   if (e.tipo === 'arbol') return hashArbol(e.ruta);
   if (e.tipo === 'meta') return hashArbol(e.ruta, { contenido: false, excluir: e.excluir ?? [] });
   if (e.tipo === 'dir') return hashDirectorio(e.ruta);
@@ -84,7 +117,24 @@ export function huellaArchivos(raiz, wt) {
 }
 
 export function releerHuellaArchivos(antes) {
-  return { entradas: antes.entradas.map((e) => ({ ...e, hash: hashDe(e) })) };
+  return {
+    entradas: antes.entradas.map((e) => ({
+      ...e,
+      hash: hashDe(e),
+      // Para nombrar en el aviso las claves que cambiaron (la detección no depende de esto).
+      ...(e.tipo === 'gitconfig' ? { claves: leerConfigGit(e.ruta) } : {}),
+    })),
+  };
+}
+
+const esClaveVscode = (c) => /^[+~-]branch\..*\.vscode-merge-base$/i.test(c);
+
+function detalleCambio(antes, despues) {
+  if (despues.tipo !== 'gitconfig' || !antes.claves || !despues.claves) return '';
+  const cambios = diferenciaClaves(antes.claves, despues.claves).filter((c) => !esClaveVscode(c));
+  if (!cambios.length) return ' (cambió el texto, no las claves)';
+  const lista = cambios.length > 8 ? `${cambios.slice(0, 8).join(', ')} y ${cambios.length - 8} más` : cambios.join(', ');
+  return ` (claves: ${lista})`;
 }
 
 /** Huella con git del checkout principal y de la rama del worktree. */
@@ -114,7 +164,8 @@ export function compararArchivos(antes, despues, { sandboxActivo = false } = {})
   let gitComprometido = false;
   despues.entradas.forEach((e, i) => {
     if (e.hash === antes.entradas[i].hash) return;
-    const msg = `Se modificó ${corto(e.ruta)}${e.git ? ' (configuración de git: no se ejecutó git add ni commit)' : ''}.`;
+    const msg = `Se modificó ${corto(e.ruta)}${detalleCambio(antes.entradas[i], e)}` +
+      `${e.git ? ' (configuración de git: no se ejecutó git add ni commit)' : ''}.`;
     if (sandboxActivo && !e.criticaEnSandbox) alertas.push(msg);
     else criticas.push(msg);
     if (e.git) gitComprometido = true;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Imita a Antigravity CLI (agy 1.5.4) para los tests: --version, `agy models` y el modo headless
 // con --input-format/--output-format stream-json, tal como se observó en el binario real.
-//   AGY_FALSO_MODO: escribe (defecto) | error | sin-respuesta | ndjson-truncado | error-evento | toca-settings | escapa
+//   AGY_FALSO_MODO: escribe (defecto) | error | cuota | sin-respuesta | ndjson-truncado | error-evento | toca-settings | escapa
 //   AGY_FALSO_REGISTRO: JSONL donde anota cada llamada { args, cwd, entrada }
 // Escribe solo con --dangerously-skip-permissions y sin --mode plan (como el real con permisos).
 import fs from 'node:fs';
@@ -11,6 +11,7 @@ const SLUGS = [
   'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh',
   'gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',
   'gemini-4-argon-low', 'gemini-4-argon-medium', 'gemini-4-argon-high',
+  'gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high',
   'gemini-3.8-flash-low', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-high',
 ];
 const args = process.argv.slice(2);
@@ -49,7 +50,8 @@ const modelo = valor('--model');
 emitir({ event: 'init', conversation_id: conv, init: { model: modelo, cwd: process.cwd(), tools: ['read_file', 'write_file'] } });
 if (!SLUGS.includes(modelo)) { resultado('ERROR', '', { error: `unknown model "${modelo}"` }); process.exit(1); }
 const modo = process.env.AGY_FALSO_MODO || 'escribe';
-if (modo === 'error') { resultado('ERROR', '', { error: 'cuota agotada' }); process.exit(1); }
+if (modo === 'error') { resultado('ERROR', '', { error: 'fallo simulado del modelo' }); process.exit(1); }
+if (modo === 'cuota') { resultado('ERROR', '', { error: 'RESOURCE_EXHAUSTED: quota exceeded for this model' }); process.exit(1); }
 if (modo === 'ndjson-truncado') {
   herramienta('read_file');
   process.exit(0);
