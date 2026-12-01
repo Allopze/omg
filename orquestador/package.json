@@ -1,6 +1,6 @@
 {
   "name": "orquestador-multimodelo",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "Claude Code (Opus) planifica y revisa; Command Code y Antigravity ejecutan con una whitelist de modelos.",
   "type": "module",

@@ -28,7 +28,7 @@ Puedes pasar opciones al instalador (por ejemplo `--simular`, `--forzar` o fijar
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/allopze/omg/main/instalar.sh | bash -s -- --simular
-ORQ_REF=v0.4.1 curl -fsSL https://raw.githubusercontent.com/allopze/omg/main/instalar.sh | bash
+ORQ_REF=v0.4.2 curl -fsSL https://raw.githubusercontent.com/allopze/omg/main/instalar.sh | bash
 ```
 
 Para instalarlo o actualizarlo en un servidor remoto por SSH desde tu máquina:
@@ -40,7 +40,7 @@ ssh tu-servidor "bash -lc 'curl -fsSL https://raw.githubusercontent.com/allopze/
 ### Alternativa con `npx` o repositorio clonado
 
 ```bash
-npx -y github:allopze/omg#v0.4.1
+npx -y github:allopze/omg#v0.4.2
 ```
 
 O clonando manualmente:
